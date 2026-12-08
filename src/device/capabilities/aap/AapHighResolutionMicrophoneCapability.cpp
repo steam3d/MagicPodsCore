@@ -175,11 +175,15 @@ namespace MagicPodsCore
         auto bodyJson = nlohmann::json::object();
         bodyJson["selected"] = _enabled;
         if (_stemRouting) bodyJson["muteGesture"] = _muteGesture;
-        bodyJson["sourceReady"] = _sourceReady;
-        if (_sourceReady) bodyJson["sourceName"] = _sourceName;
-        bodyJson["muted"] = _muted.load();
-        bodyJson["framesArriving"] = _framesArriving;
-        bodyJson["decodedFramesArriving"] = _decodedFramesArriving;
+        const auto now = GetSteadyMilliseconds();
+        const bool ready = _enabled && _sourceReady && now - _lastSourcePoll < StallTimeout.count();
+        bodyJson["sourceReady"] = ready;
+        if (ready) bodyJson["sourceName"] = _sourceName;
+        bodyJson["muted"] = ready && _muted.load();
+        bodyJson["framesArriving"] = _enabled && _microphoneStreamActive && _lastAudioPacketTime > 0 &&
+            now - _lastAudioPacketTime < StallTimeout.count();
+        bodyJson["decodedFramesArriving"] = _enabled && _captureActive && _lastDecodedTime > 0 &&
+            now - _lastDecodedTime < StallTimeout.count();
         return bodyJson;
     }
 
@@ -191,7 +195,9 @@ namespace MagicPodsCore
                 const bool matched = (_armedMask == 1 && press->Press == AapStemControlPress::SinglePress) ||
                                      (_armedMask == 2 && press->Press == AapStemControlPress::DoublePress);
                 if (_enabled && matched && _armedMask == GestureMask(_muteGesture)) {
-                    ++_pendingPresses;
+                    // A late Pulse response must never replay old squeezes.
+                    if (_pendingPresses.size() == 8) _pendingPresses.pop_front();
+                    _pendingPresses.push_back(GetSteadyMilliseconds());
                     _monitorCondition.notify_one();
                 }
                 return;
@@ -202,8 +208,18 @@ namespace MagicPodsCore
 
     void AapHighResolutionMicrophoneCapability::Reset()
     {
-        StopMonitor();
-        UpdateCaptureState(false);
+        // A disconnect can arrive on the Bluetooth reader. The monitor owns
+        // mixer I/O and teardown, including when Pulse is slow to respond.
+        {
+            std::lock_guard lock{_stateMutex};
+            ++_connectionEpoch;
+            ++_gestureRevision;
+            _pendingPresses.clear();
+            _sourceReady = false;
+            _lastAudioPacketTime = 0;
+            _lastDecodedTime = 0;
+        }
+        _monitorCondition.notify_one();
         Capability::Reset();
     }
 
@@ -281,52 +297,74 @@ namespace MagicPodsCore
                 std::optional<SourceMuteState>{};
         };
         auto source = readSource();
+        unsigned char mask;
+        bool bindingChanged, release, priorMute;
+        uint64_t revision;
+        std::deque<int64_t> presses;
+        {
+            std::lock_guard lock{_stateMutex};
+            revision = _gestureRevision;
+            priorMute = _muted;
+            const bool ready = source && _enabled && !_stopMonitor;
+            mask = ready && (frames || (!_keepMicrophoneActive && !recording)) ? GestureMask(_muteGesture) : 0;
+            release = !ready || _muteGesture == "off";
+            bindingChanged = mask != _appliedMask;
+            if (bindingChanged || _armedMask != mask) {
+                _armedMask = 0;
+                _pendingPresses.clear();
+            } else {
+                presses.swap(_pendingPresses);
+            }
+        }
+        // Never wait for Pulse, the chime worker, or a transport write while
+        // holding the lock used by WebSocket status and the Bluetooth reader.
+        if (bindingChanged || (release && _lastMuteWrite)) {
+            if (release) ReleaseMuteControls();
+            else _chime.Stop();
+            if (_stemRouting) _stemRouting->SetMicrophone(device, mask);
+            _appliedMask = mask;
+            if (source) source = readSource();
+        }
+        {
+            std::lock_guard lock{_stateMutex};
+            if (_gestureRevision == revision) _armedMask = mask;
+        }
+        auto current = [&] {
+            std::lock_guard lock{_stateMutex};
+            return !_stopMonitor && _enabled && _gestureRevision == revision && _armedMask == mask && mask;
+        };
+        for (const auto pressedAt : presses) {
+            if (!current() || GetSteadyMilliseconds() - pressedAt > 1000) continue;
+            source = readSource();
+            if (!source || !current() || GetSteadyMilliseconds() - pressedAt > 1000) break;
+            if (!_lastMuteWrite || *_lastMuteWrite != source->muted) _originalMute = source->muted;
+            const bool target = !source->muted;
+            _lastMuteWrite = target;
+            if (!WriteMute(*source, target)) {
+                source = readSource();
+                break;
+            }
+            {
+                std::lock_guard queueLock{_audioQueueMutex};
+                _audioQueue.clear();
+                _muted = target;
+            }
+            source->muted = target;
+            if (!current()) break;
+            if (GetSteadyMilliseconds() - pressedAt <= 1000)
+                _chime.Play(device.GetAddress(), target);
+        }
         bool changed;
         {
             std::lock_guard lock{_stateMutex};
-            const bool previouslyMuted = _muted;
-            const bool ready = source.has_value() && _enabled;
-            const unsigned char mask = ready && (frames || (!_keepMicrophoneActive && !recording)) ?
-                GestureMask(_muteGesture) : 0;
-            if (mask != _armedMask || ((!ready || _muteGesture == "off") && _lastMuteWrite)) {
-                // A transient frame stall disarms the stem but preserves mute
-                // on the still-owned source during recovery.
-                if (!ready || _muteGesture == "off")
-                    ReleaseMuteControls();
-                else
-                    _chime.Stop();
-                _armedMask = mask;
-                _pendingPresses = 0;
-                if (_stemRouting) _stemRouting->SetMicrophone(device, mask);
-                if (ready) source = readSource();
-            }
-            while (_pendingPresses && _armedMask && source && !_stopMonitor) {
-                --_pendingPresses;
-                if (!_lastMuteWrite || *_lastMuteWrite != source->muted) _originalMute = source->muted;
-                const bool target = !source->muted;
-                _lastMuteWrite = target;
-                if (!WriteMute(*source, target)) {
-                    _pendingPresses = 0;
-                    source = readSource();
-                    break;
-                }
-                source->muted = target;
-                {
-                    std::lock_guard queueLock{_audioQueueMutex};
-                    _audioQueue.clear();
-                    _muted = target;
-                }
-                _chime.Play(device.GetAddress(), target);
-                // A further queued physical press may follow an external mixer change.
-                if (_pendingPresses) source = readSource();
-            }
-            const bool muted = source && source->muted;
-            const bool reportReady = ready && source.has_value();
-            changed = _sourceReady != reportReady || previouslyMuted != muted || _framesArriving != frames ||
+            const bool ready = source && _enabled && !_stopMonitor && _gestureRevision == revision;
+            const bool muted = ready && source->muted;
+            changed = _sourceReady != ready || priorMute != muted || _framesArriving != frames ||
                 _decodedFramesArriving != decoded;
-            _sourceReady = reportReady;
-            _sourceName = reportReady ? _virtualMicrophone->GetSourceName() : "";
-            _muted = muted;
+            _sourceReady = ready;
+            _lastSourcePoll = ready ? GetSteadyMilliseconds() : 0;
+            _sourceName = ready ? _virtualMicrophone->GetSourceName() : "";
+            if (ready || !_virtualMicrophone) _muted = muted;
             _framesArriving = frames;
             _decodedFramesArriving = decoded;
         }
@@ -343,9 +381,15 @@ namespace MagicPodsCore
 
     void AapHighResolutionMicrophoneCapability::MonitorLoop()
     {
+        auto epoch = _connectionEpoch.load();
         auto nextSourceAttempt = std::chrono::steady_clock::time_point{};
         auto nextStreamAttempt = std::chrono::steady_clock::time_point{};
         while (!_stopMonitor) {
+            const auto connection = _connectionEpoch.load();
+            if (epoch != connection) {
+                StopAudio();
+                epoch = connection;
+            }
             bool enabled, keepAlive;
             {
                 std::lock_guard lock{_stateMutex};
@@ -582,7 +626,8 @@ namespace MagicPodsCore
             if (!selectionChanged && !gestureChanged) return;
             _enabled = enabled;
             _muteGesture = mode;
-            _pendingPresses = 0;
+            ++_gestureRevision;
+            _pendingPresses.clear();
         }
         if (selectionChanged) device.SaveSettingBool(EnabledSetting, enabled);
         if (gestureChanged) device.SaveSettingString(GestureSetting, mode);

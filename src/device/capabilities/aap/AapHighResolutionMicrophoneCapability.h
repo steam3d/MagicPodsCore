@@ -42,7 +42,11 @@ namespace MagicPodsCore
         MuteChime _chime;
         std::string _muteGesture{"off"};
         unsigned char _armedMask{};
-        unsigned int _pendingPresses{};
+        unsigned char _appliedMask{};  // Accessed only by the monitor.
+        std::deque<int64_t> _pendingPresses;
+        uint64_t _gestureRevision{};
+        std::atomic<uint64_t> _connectionEpoch{};
+        int64_t _lastSourcePoll{};
         bool _sourceReady{};
         std::string _sourceName;
         bool _framesArriving{};

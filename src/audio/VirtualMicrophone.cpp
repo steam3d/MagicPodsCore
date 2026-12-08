@@ -23,8 +23,18 @@
 
 namespace MagicPodsCore
 {
-    VirtualMicrophoneOutput::VirtualMicrophoneOutput(int fd, bool socket, bool useAutomaticGainControl)
-        : _fileDescriptor{fd}, _socket{socket}
+    namespace
+    {
+        int64_t MonotonicMilliseconds()
+        {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+    }
+
+    VirtualMicrophoneOutput::VirtualMicrophoneOutput(int fd, std::shared_ptr<std::atomic<int64_t>> lastVoiceWrite,
+                                                     bool useAutomaticGainControl)
+        : _fileDescriptor{fd}, _lastVoiceWrite{std::move(lastVoiceWrite)}
     {
         if (useAutomaticGainControl)
             _automaticGainControl.emplace();
@@ -60,11 +70,13 @@ namespace MagicPodsCore
         for (const auto sample : samples)
             peak = std::max(peak, std::abs(static_cast<float>(sample) / 32768.0f));
 
+        if (_lastVoiceWrite)
+            _lastVoiceWrite->store(MonotonicMilliseconds());
         const auto* bytes = reinterpret_cast<const unsigned char*>(samples.data());
         size_t bytesLeft = samples.size_bytes();
         while (bytesLeft > 0)
         {
-            const ssize_t written = _socket ? send(_fileDescriptor, bytes, bytesLeft, MSG_NOSIGNAL | MSG_DONTWAIT)
+            const ssize_t written = _lastVoiceWrite ? send(_fileDescriptor, bytes, bytesLeft, MSG_NOSIGNAL | MSG_DONTWAIT)
                                             : write(_fileDescriptor, bytes, bytesLeft);
             if (written < 0)
             {
@@ -128,6 +140,18 @@ namespace MagicPodsCore
             return;
         }
         _writer = pair[1];
+        _lastVoiceWrite = std::make_shared<std::atomic<int64_t>>(0);
+        // pw-cat reads stdin synchronously. With no reader or transport frames, a
+        // pending read can prevent it from acknowledging PipeWire mixer controls.
+        _idleWriter = std::jthread([this, sampleRate, channels](std::stop_token stop) {
+            const std::vector<int16_t> silence(sampleRate * channels / 50);
+            while (!stop.stop_requested())
+            {
+                if (MonotonicMilliseconds() - _lastVoiceWrite->load() >= 40)
+                    send(_writer, silence.data(), silence.size() * sizeof(int16_t), MSG_NOSIGNAL | MSG_DONTWAIT);
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
     }
 
     VirtualMicrophone::VirtualMicrophone(std::shared_ptr<PulseAudioClient> audioClient, uint32_t sampleRate,
@@ -174,6 +198,11 @@ namespace MagicPodsCore
 
     VirtualMicrophone::~VirtualMicrophone()
     {
+        if (_idleWriter.joinable())
+        {
+            _idleWriter.request_stop();
+            _idleWriter.join();
+        }
         if (_writer >= 0)
             close(_writer);
         if (_publisher > 0)
@@ -202,7 +231,7 @@ namespace MagicPodsCore
                               : open(_fifoPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0)
             return nullptr;
-        return std::make_unique<VirtualMicrophoneOutput>(fd, _writer >= 0, useAutomaticGainControl);
+        return std::make_unique<VirtualMicrophoneOutput>(fd, _lastVoiceWrite, useAutomaticGainControl);
     }
 
     std::optional<std::string> VirtualMicrophone::GetConsumer() const

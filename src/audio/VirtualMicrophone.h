@@ -8,7 +8,10 @@
 #include "AutomaticGainControl.h"
 #include "pulseaudio/PulseAudioClient.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <thread>
 #include <memory>
 #include <optional>
 #include <span>
@@ -21,11 +24,11 @@ namespace MagicPodsCore
     {
     private:
         int _fileDescriptor{-1};
-        bool _socket;
+        std::shared_ptr<std::atomic<int64_t>> _lastVoiceWrite;
         std::optional<AutomaticGainControl> _automaticGainControl{};
 
     public:
-        VirtualMicrophoneOutput(int fd, bool socket, bool useAutomaticGainControl);
+        VirtualMicrophoneOutput(int fd, std::shared_ptr<std::atomic<int64_t>> lastVoiceWrite, bool useAutomaticGainControl);
         ~VirtualMicrophoneOutput();
 
         VirtualMicrophoneOutput(const VirtualMicrophoneOutput&) = delete;
@@ -46,6 +49,8 @@ namespace MagicPodsCore
         std::string _sessionId;
         pid_t _publisher{-1};
         int _writer{-1};
+        std::shared_ptr<std::atomic<int64_t>> _lastVoiceWrite;
+        std::jthread _idleWriter;
 
         void StartPipeWire(uint32_t sampleRate, uint8_t channels);
 
