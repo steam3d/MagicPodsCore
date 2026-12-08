@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <sys/types.h>
 
 namespace MagicPodsCore
 {
@@ -20,10 +21,11 @@ namespace MagicPodsCore
     {
     private:
         int _fileDescriptor{-1};
+        bool _socket;
         std::optional<AutomaticGainControl> _automaticGainControl{};
 
     public:
-        VirtualMicrophoneOutput(const std::string& path, bool useAutomaticGainControl);
+        VirtualMicrophoneOutput(int fd, bool socket, bool useAutomaticGainControl);
         ~VirtualMicrophoneOutput();
 
         VirtualMicrophoneOutput(const VirtualMicrophoneOutput&) = delete;
@@ -40,13 +42,19 @@ namespace MagicPodsCore
         std::optional<uint32_t> _moduleIndex{};
         std::string _fifoPath{};
 
-        static std::string GetFifoPath();
+        std::string _sourceName;
+        std::string _sessionId;
+        pid_t _publisher{-1};
+        int _writer{-1};
+
+        void StartPipeWire(uint32_t sampleRate, uint8_t channels);
 
     public:
-        static constexpr auto SourceName = "MagicPodsVirtualMic";
+        const std::string& GetSourceName() const { return _sourceName; }
+        const std::string& GetSessionId() const { return _sessionId; }
         static constexpr auto Description = "MagicPods Virtual Mic";
 
-        VirtualMicrophone(std::shared_ptr<PulseAudioClient> audioClient, uint32_t sampleRate, uint8_t channels);
+        VirtualMicrophone(std::shared_ptr<PulseAudioClient> audioClient, uint32_t sampleRate, uint8_t channels, const std::string& address);
         ~VirtualMicrophone();
 
         VirtualMicrophone(const VirtualMicrophone&) = delete;

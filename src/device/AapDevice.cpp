@@ -27,7 +27,6 @@
 #include "capabilities/aap/AapEarDetectionCapability.h"
 #include "capabilities/aap/AapEarDetectionStateCapability.h"
 #include "capabilities/aap/AapHighResolutionMicrophoneCapability.h"
-#include "capabilities/aap/ExternalHighResolutionMicrophoneCapability.h"
 #include "capabilities/aap/AapCustomEqCapability.h"
 #include "capabilities/aap/AapFwInfoCapability.h"
 #include "capabilities/aap/AapHearingProtectionCapability.h"
@@ -39,9 +38,6 @@
 #include "sdk/aap/setters/AapEnableNotifications.h"
 #include "sdk/aap/setters/AapPrivateKeys.h"
 #include "capabilities/cmn/CmnBluetoothCodecCapability.h"
-
-#include <cstdlib>
-#include <string_view>
 
 namespace MagicPodsCore
 {
@@ -186,10 +182,11 @@ namespace MagicPodsCore
         device->capabilities.push_back(std::make_unique<AapSleepDetectionCapability>(*device));
         device->capabilities.push_back(std::make_unique<AapPressAndHoldAirPodModeCapability>(*device));
 
-        //setting related
+        std::shared_ptr<AapStemRouting> stemRouting;
         if (AapStemControlCapability::IsSupported(deviceInfo->GetProductId()))
         {
-            device->capabilities.push_back(std::make_unique<AapStemControlCapability>(*device));
+            stemRouting = std::make_shared<AapStemRouting>();
+            device->capabilities.push_back(std::make_unique<AapStemControlCapability>(*device, stemRouting));
             device->capabilities.push_back(std::make_unique<AapStemControlStateCapability>(*device));
         }
 
@@ -197,13 +194,7 @@ namespace MagicPodsCore
             device->capabilities.push_back(std::make_unique<AapPressAndHoldAirPodModeAncCapability>(*device));
 
         if (AapHighResolutionMicrophoneCapability::IsSupported(deviceInfo->GetProductId()))
-        {
-            const char* external = std::getenv("MAGICPODS_EXTERNAL_HD_MIC");
-            if (external && std::string_view{external} == "1")
-                device->capabilities.push_back(std::make_unique<ExternalHighResolutionMicrophoneCapability>());
-            else
-                device->capabilities.push_back(std::make_unique<AapHighResolutionMicrophoneCapability>(*device));
-        }
+            device->capabilities.push_back(std::make_unique<AapHighResolutionMicrophoneCapability>(*device, stemRouting));
         
         if (AapAncOffModeCapability::IsSupported(deviceInfo->GetProductId()))
             device->capabilities.push_back(std::make_unique<AapAncOffModeCapability>(*device));

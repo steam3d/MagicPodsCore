@@ -13,20 +13,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <fstream>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
 namespace MagicPodsCore
 {
-    VirtualMicrophoneOutput::VirtualMicrophoneOutput(const std::string& path, bool useAutomaticGainControl)
+    VirtualMicrophoneOutput::VirtualMicrophoneOutput(int fd, bool socket, bool useAutomaticGainControl)
+        : _fileDescriptor{fd}, _socket{socket}
     {
-        _fileDescriptor = open(path.c_str(), O_RDWR | O_CLOEXEC);
-        if (_fileDescriptor < 0)
-        {
-            Logger::Error("Failed to open virtual microphone FIFO %s: %s", path.c_str(), strerror(errno));
-            return;
-        }
-
         if (useAutomaticGainControl)
             _automaticGainControl.emplace();
         else
@@ -65,12 +64,16 @@ namespace MagicPodsCore
         size_t bytesLeft = samples.size_bytes();
         while (bytesLeft > 0)
         {
-            const ssize_t written = write(_fileDescriptor, bytes, bytesLeft);
+            const ssize_t written = _socket ? send(_fileDescriptor, bytes, bytesLeft, MSG_NOSIGNAL | MSG_DONTWAIT)
+                                            : write(_fileDescriptor, bytes, bytesLeft);
             if (written < 0)
             {
                 if (errno == EINTR)
                     continue;
-                Logger::Error("Virtual microphone FIFO write failed: %s", strerror(errno));
+                // Capture must stop promptly even if a game suspends its recording stream.
+                if (errno == EAGAIN || errno == EWOULDBLOCK)
+                    break;
+                Logger::Error("Virtual microphone write failed: %s", strerror(errno));
                 return std::nullopt;
             }
             bytes += written;
@@ -80,75 +83,132 @@ namespace MagicPodsCore
         return peak;
     }
 
-    std::string VirtualMicrophone::GetFifoPath()
+    void VirtualMicrophone::StartPipeWire(uint32_t sampleRate, uint8_t channels)
     {
-        if (const char* runtimeDirectory = std::getenv("XDG_RUNTIME_DIR"))
-            return std::string{runtimeDirectory} + "/magicpods-virtual-mic.fifo";
+        int pair[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) < 0)
+            return;
 
-        return StringUtils::Format("/tmp/magicpods-virtual-mic-%u.fifo", static_cast<unsigned int>(geteuid()));
-    }
-
-    VirtualMicrophone::VirtualMicrophone(std::shared_ptr<PulseAudioClient> audioClient, uint32_t sampleRate, uint8_t channels)
-        : _audioClient{std::move(audioClient)}, _fifoPath{GetFifoPath()}
-    {
-        for (const auto index : _audioClient->GetModuleIndexesByArgument(SourceName))
+        // Bound pending voice data if a consumer pauses between Core's monitor polls.
+        const int bufferBytes = static_cast<int>(sampleRate * channels * sizeof(int16_t) / 50);
+        if (setsockopt(pair[1], SOL_SOCKET, SO_SNDBUF, &bufferBytes, sizeof(bufferBytes)) != 0)
         {
-            Logger::Warn("Unloading stale virtual microphone module %u", index);
-            _audioClient->UnloadModule(index);
-        }
-
-        unlink(_fifoPath.c_str());
-
-        const std::string channelMap = channels == 1 ? "mono" : "front-left,front-right";
-        const std::string arguments = StringUtils::Format(
-            "source_name=%s file=%s format=s16le rate=%u channels=%u channel_map=%s "
-            "source_properties=\"device.description='%s' node.description='%s' node.driver=false priority.driver=0\"",
-            SourceName,
-            _fifoPath.c_str(),
-            sampleRate,
-            channels,
-            channelMap.c_str(),
-            Description,
-            Description);
-
-        _moduleIndex = _audioClient->LoadModule("module-pipe-source", arguments);
-        if (!_moduleIndex.has_value())
-        {
-            Logger::Error("Failed to create %s", Description);
-            unlink(_fifoPath.c_str());
+            close(pair[0]);
+            close(pair[1]);
             return;
         }
 
-        if (!_audioClient->SetDefaultSource(SourceName))
-            Logger::Warn("Failed to set %s as the default source", Description);
+        const std::string properties = "--properties={ media.class=Audio/Source node.name=" + _sourceName +
+            " deck.mic.session=" + _sessionId + " node.description=\"MagicPods Virtual Mic\""
+            " node.virtual=true priority.session=1 }";
+        const std::string rate = "--rate=" + std::to_string(sampleRate);
+        const std::string count = "--channels=" + std::to_string(channels);
+        const char* map = channels == 1 ? "--channel-map=mono" : "--channel-map=stereo";
+        const char* args[] = {"pw-cat", "--playback", "--raw", "--target=0", rate.c_str(),
+            count.c_str(), map, "--format=s16", "--latency=20ms", properties.c_str(), "-", nullptr};
 
-        Logger::Info("Virtual microphone is ready: %s", Description);
+        const pid_t parent = getpid();
+        _publisher = fork();
+        if (_publisher == 0)
+        {
+            // Also release the node if Core is killed while PipeWire has it suspended.
+            if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent ||
+                dup2(pair[0], STDIN_FILENO) < 0)
+                _exit(126);
+            close(pair[1]);
+            if (pair[0] != STDIN_FILENO)
+                close(pair[0]);
+            execv("/usr/bin/pw-cat", const_cast<char* const*>(args));
+            _exit(127);
+        }
+        close(pair[0]);
+        if (_publisher < 0)
+        {
+            close(pair[1]);
+            return;
+        }
+        _writer = pair[1];
+    }
+
+    VirtualMicrophone::VirtualMicrophone(std::shared_ptr<PulseAudioClient> audioClient, uint32_t sampleRate,
+                                         uint8_t channels, const std::string& address)
+        : _audioClient{std::move(audioClient)}
+    {
+        if (address.size() != 17 || address.find_first_not_of("0123456789abcdefABCDEF:") != std::string::npos)
+            return;
+        _sourceName = "MagicPodsVirtualMic_" + address;
+        std::replace(_sourceName.begin(), _sourceName.end(), ':', '_');
+        std::ifstream uuid{"/proc/sys/kernel/random/uuid"};
+        if (!(uuid >> _sessionId))
+            return;
+
+        const auto pipeWire = _audioClient->IsPipeWireServer();
+        if (!pipeWire.has_value())
+            return;
+        if (*pipeWire)
+        {
+            if (access("/usr/bin/pw-cat", X_OK) != 0)
+            {
+                Logger::Error("PipeWire HD microphone requires /usr/bin/pw-cat");
+                return;
+            }
+            StartPipeWire(sampleRate, channels);
+            return;
+        }
+
+        // Native PulseAudio systems continue to use their pipe-source module.
+        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+        if (!runtime || !*runtime)
+            return;
+        _fifoPath = std::string{runtime} + "/" + _sourceName + ".fifo";
+        for (const auto index : _audioClient->GetModuleIndexesByArgument("file=" + _fifoPath + " "))
+            _audioClient->UnloadModule(index);
+        unlink(_fifoPath.c_str());
+        const std::string arguments = StringUtils::Format(
+            "source_name=%s file=%s format=s16le rate=%u channels=%u channel_map=%s "
+            "source_properties=\"device.description='%s' deck.mic.session='%s'\"",
+            _sourceName.c_str(), _fifoPath.c_str(), sampleRate, channels,
+            channels == 1 ? "mono" : "front-left,front-right", Description, _sessionId.c_str());
+        _moduleIndex = _audioClient->LoadModule("module-pipe-source", arguments);
     }
 
     VirtualMicrophone::~VirtualMicrophone()
     {
+        if (_writer >= 0)
+            close(_writer);
+        if (_publisher > 0)
+        {
+            // A suspended client can wait indefinitely for its next process callback.
+            kill(_publisher, SIGKILL);
+            while (waitpid(_publisher, nullptr, 0) == -1 && errno == EINTR) {}
+        }
         if (_moduleIndex.has_value())
-            _audioClient->UnloadModule(_moduleIndex.value());
-        unlink(_fifoPath.c_str());
+            _audioClient->UnloadModule(*_moduleIndex);
+        if (!_fifoPath.empty())
+            unlink(_fifoPath.c_str());
     }
 
     bool VirtualMicrophone::IsOpen() const
     {
-        return _moduleIndex.has_value();
+        if (_publisher <= 0)
+            return _moduleIndex.has_value();
+        siginfo_t info{};
+        return waitid(P_PID, _publisher, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && !info.si_pid;
     }
 
     std::unique_ptr<VirtualMicrophoneOutput> VirtualMicrophone::OpenOutput(bool useAutomaticGainControl) const
     {
-        auto output = std::make_unique<VirtualMicrophoneOutput>(_fifoPath, useAutomaticGainControl);
-        if (!output->IsOpen())
+        int fd = _writer >= 0 ? fcntl(_writer, F_DUPFD_CLOEXEC, 3)
+                              : open(_fifoPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
             return nullptr;
-        return output;
+        return std::make_unique<VirtualMicrophoneOutput>(fd, _writer >= 0, useAutomaticGainControl);
     }
 
     std::optional<std::string> VirtualMicrophone::GetConsumer() const
     {
         if (!IsOpen())
             return std::nullopt;
-        return _audioClient->GetSourceConsumer(SourceName);
+        return _audioClient->GetSourceConsumer(_sourceName);
     }
 }

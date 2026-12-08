@@ -34,7 +34,6 @@ namespace MagicPodsCore
         bool TestMicrophoneWatcherRejectsTruncatedFrame();
         bool TestMicrophoneStreamRequests();
         bool TestHighResolutionMicrophoneSupport();
-        bool TestExternalMicrophoneIgnoresWrites();
         bool TestCustomEqPacket();
         bool TestCustomEqSupport();
         bool TestHearingProtectionPackets();

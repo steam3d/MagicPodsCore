@@ -8,9 +8,24 @@
 
 namespace MagicPodsCore
 {
+    // The user's normal button routing and the temporary HD mic binding share
+    // one 0x39 register. Only the normal routing is stored as a native mask.
+    class AapStemRouting
+    {
+        std::mutex mutex;
+        unsigned char normal{};
+        unsigned char microphone{};
+
+    public:
+        static constexpr auto MicrophoneGestureSetting = "aap_mic_mute_gesture";
+        void SetNormal(AapDevice& device, unsigned char mask);
+        void SetMicrophone(AapDevice& device, unsigned char mask);
+    };
+
     class AapStemControlCapability : public AapCapability
     {
     private:
+        std::shared_ptr<AapStemRouting> routing;
         unsigned char option{};
         size_t clientStateChangedEventId{};
 
@@ -19,7 +34,7 @@ namespace MagicPodsCore
         void OnReceivedData(const std::vector<unsigned char> &data) override;
 
     public:
-        explicit AapStemControlCapability(AapDevice& device);
+        explicit AapStemControlCapability(AapDevice& device, std::shared_ptr<AapStemRouting> routing);
         ~AapStemControlCapability() override;
         static bool IsSupported(unsigned short model);
         void SetFromJson(const nlohmann::json &json) override;

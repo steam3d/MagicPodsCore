@@ -1141,36 +1141,30 @@ Specifies how a call is ended. If ending a call is assigned to a single press, m
 
 ##### High-resolution microphone
 
-Adds and selects `MagicPods Virtual Mic` as the input device, allowing you to use the microphone and play audio simultaneously at higher quality than in Hands-Free mode.
-
-_Disable Conversation Awareness when using the microphone to avoid interference._
+The native HD microphone publishes **MagicPods Virtual Mic** while the connected headphones use stereo A2DP. Select this input in the application. Each pair has its own source name. Core leaves the system’s default input and Bluetooth output profile alone.
 
 ```json
 {
   "highResolutionMicrophone": {
     "readonly": false,
-    "selected": false
+    "selected": true,
+    "muteGesture": "double",
+    "sourceReady": true,
+    "sourceName": "MagicPodsVirtualMic_AA_BB_CC_DD_EE_FF",
+    "muted": false,
+    "framesArriving": true,
+    "decodedFramesArriving": false
   }
 }
 ```
 
-`selected` is a writable boolean field.
+Use `SetCapabilities` to write `selected` or `muteGesture` independently. Both preferences are stored per device. On models with supported stems, `muteGesture` accepts `off` (default), `single`, or `double`. A matching squeeze toggles the virtual input’s mute state. The descending cue confirms mute and the ascending cue confirms unmute. Other stem assignments are preserved. Choosing Off or disabling the mic returns the borrowed stem routing and restores the input’s prior mute when it still matches Core’s last change.
 
-A launcher that manages the headset microphone itself can set `MAGICPODS_EXTERNAL_HD_MIC=1` in the Core process environment. On supported AirPods, Core then advertises the following read-only capability. The launcher supplies the microphone controls and live state. Core skips native microphone setup and ignores incoming writes to this capability. The device’s saved native microphone preference is available the next time Core runs normally.
-
-```json
-{
-  "highResolutionMicrophone": {
-    "readonly": true,
-    "external": true
-  }
-}
-```
+`sourceReady` indicates an identified live source. While ready, `sourceName` identifies it and `muted` reports its mixer state. `framesArriving` indicates recent audio packets from the headphones. `decodedFramesArriving` indicates successful recent decoding for an application recording the virtual input.
 
 Microphone behavior is controlled by global `magicpods` settings:
 
 - `aap_mic_agc` — automatically adjusts voice volume by boosting quiet speech and reducing loud audio.
-- `aap_mic_a2dp_reset` — restarts Bluetooth audio after switching the microphone to fix audio playing through only one AirPod. May cause a brief pause and a volume notification.
 - `aap_mic_keep_alive` — keeps the AirPods microphone active while connected and High-Resolution Microphone is enabled. Recommended for using Push-to-Talk in apps.
 
 ## Settings

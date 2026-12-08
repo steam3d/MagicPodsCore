@@ -304,6 +304,39 @@ namespace MagicPodsCore
         return connection.Wait(operation) && success;
     }
 
+    std::optional<SourceMuteState> PulseAudioClient::GetOwnedSourceMute(const std::string& name, const std::string& session)
+    {
+        TemporaryPulseConnection connection{};
+        if (session.empty() || !connection.Connect("MagicPodsCore-MicState"))
+            return std::nullopt;
+        struct Result {
+            const std::string& session;
+            std::optional<SourceMuteState> source{};
+        } result{session};
+        auto operation = pa_context_get_source_info_by_name(connection.Context, name.c_str(),
+            [](pa_context*, const pa_source_info* info, int eol, void* userdata)
+            {
+                if (eol || !info || !info->proplist)
+                    return;
+                auto& result = *static_cast<Result*>(userdata);
+                const char* token = pa_proplist_gets(info->proplist, "deck.mic.session");
+                if (token && result.session == token)
+                    result.source = SourceMuteState{info->index, info->mute != 0};
+            }, &result);
+        return connection.Wait(operation) ? result.source : std::nullopt;
+    }
+
+    bool PulseAudioClient::SetSourceMute(uint32_t index, bool muted)
+    {
+        TemporaryPulseConnection connection{};
+        if (!connection.Connect("MagicPodsCore-MicMute"))
+            return false;
+        bool success = false;
+        auto operation = pa_context_set_source_mute_by_index(connection.Context, index, muted,
+            [](pa_context*, int result, void* userdata) { *static_cast<bool*>(userdata) = result != 0; }, &success);
+        return connection.Wait(operation) && success;
+    }
+
     bool PulseAudioClient::SetDefaultSource(const std::string& sourceName)
     {
         TemporaryPulseConnection connection{};
@@ -616,6 +649,24 @@ namespace MagicPodsCore
         return callbackData.Indexes;
     }
 
+    std::optional<bool> PulseAudioClient::IsPipeWireServer()
+    {
+        TemporaryPulseConnection connection{};
+        if (!connection.Connect("MagicPodsCore-ServerInfo"))
+            return std::nullopt;
+        std::optional<bool> result;
+        auto operation = pa_context_get_server_info(connection.Context,
+            [](pa_context*, const pa_server_info* info, void* userdata)
+            {
+                if (info && info->server_name)
+                    *static_cast<std::optional<bool>*>(userdata) =
+                        std::string_view{info->server_name}.find("PipeWire") != std::string_view::npos;
+            }, &result);
+        if (!connection.Wait(operation))
+            return std::nullopt;
+        return result;
+    }
+
     std::optional<std::string> PulseAudioClient::GetSourceConsumer(const std::string& sourceName)
     {
         TemporaryPulseConnection connection{};
@@ -650,7 +701,7 @@ namespace MagicPodsCore
                     return;
 
                 auto& data = *static_cast<CallbackData*>(userdata);
-                if (info->source != data.SourceIndex || data.Application.has_value())
+                if (info->corked || info->source != data.SourceIndex || data.Application.has_value())
                     return;
 
                 const char* application = info->proplist ? pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_NAME) : nullptr;

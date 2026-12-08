@@ -5,7 +5,6 @@
 #include "TestsAapBle.h"
 #include "device/capabilities/aap/AppAnimationCapability.h"
 #include "device/capabilities/aap/AapHighResolutionMicrophoneCapability.h"
-#include "device/capabilities/aap/ExternalHighResolutionMicrophoneCapability.h"
 #include "device/capabilities/aap/AapCustomEqCapability.h"
 #include "device/capabilities/aap/AapStemControlCapability.h"
 #include "sdk/aap/enums/AapModelIds.h"
@@ -63,7 +62,6 @@ TestsAapBle::TestsAapBle()
     Test("TestMicrophoneWatcherRejectsTruncatedFrame", TestMicrophoneWatcherRejectsTruncatedFrame());
     Test("TestMicrophoneStreamRequests", TestMicrophoneStreamRequests());
     Test("TestHighResolutionMicrophoneSupport", TestHighResolutionMicrophoneSupport());
-    Test("TestExternalMicrophoneIgnoresWrites", TestExternalMicrophoneIgnoresWrites());
     Test("TestCustomEqPacket", TestCustomEqPacket());    
     Test("TestHearingProtectionPackets", TestHearingProtectionPackets());
     Test("TestHearingProtectionWatcher", TestHearingProtectionWatcher());
@@ -152,17 +150,6 @@ bool TestsAapBle::TestHighResolutionMicrophoneSupport()
                static_cast<unsigned short>(AapModelIds::airpods5)) &&
            !AapHighResolutionMicrophoneCapability::IsSupported(
                static_cast<unsigned short>(AapModelIds::beatssolo4));
-}
-
-bool TestsAapBle::TestExternalMicrophoneIgnoresWrites()
-{
-    ExternalHighResolutionMicrophoneCapability external;
-    const nlohmann::json expected = {{"highResolutionMicrophone", {{"external", true}, {"readonly", true}}}};
-    if (external.GetAsJson() != expected)
-        return false;
-    external.SetFromJson({{"highResolutionMicrophone", {{"selected", true}}}});
-    external.SetFromJson({{"highResolutionMicrophone", {{"selected", false}, {"external", false}}}});
-    return external.GetAsJson() == expected;
 }
 
 bool TestsAapBle::TestCustomEqPacket()
@@ -426,6 +413,14 @@ bool TestsAapBle::TestStemControlPackets()
     stateWatcher.ProcessResponse(expectedState);
     stateWatcher.ProcessResponse(std::vector<unsigned char>{0x04, 0x00, 0x04, 0x00, 0x19, 0x00, 0x06});
     stateWatcher.ProcessResponse(std::vector<unsigned char>{0x04, 0x00, 0x04, 0x00, 0x19, 0x00, 0x04, 0x02});
+
+    // Other AAP channels and invalid bud IDs are not physical mute actions.
+    stateWatcher.ProcessResponse({0x04, 0x00, 0x04, 0x00, 0x19, 0x01, 0x06, 0x02});
+    stateWatcher.ProcessResponse({0x00, 0x00, 0x04, 0x00, 0x19, 0x00, 0x05, 0x02});
+    stateWatcher.ProcessResponse({0x04, 0x00, 0x04, 0x00, 0x19, 0x00, 0x05, 0x00});
+    const auto single = AapStemControlStateWatcher::ParsePress({4, 0, 4, 0, 0x19, 0, 5, 1});
+    if (!single || single->Press != AapStemControlPress::SinglePress || single->Bud != AapStemControlBud::Left)
+        return false;
 
     stateWatcher.GetEvent().Unsubscribe(stateEventId);
 

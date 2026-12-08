@@ -5,6 +5,7 @@
 #pragma once
 
 #include "AapWatcher.h"
+#include <optional>
 #include "Event.h"
 #include "sdk/aap/enums/AapStemControlState.h"
 
@@ -34,6 +35,7 @@ namespace MagicPodsCore
 
     public:
         AapStemControlStateWatcher();
+        static std::optional<AapStemControlState> ParsePress(const std::vector<unsigned char>& data);
         void ProcessResponse(const std::vector<unsigned char> &data) override;
 
         Event<AapStemControlState> &GetEvent()

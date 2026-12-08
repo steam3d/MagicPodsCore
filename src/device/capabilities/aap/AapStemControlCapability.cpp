@@ -10,6 +10,24 @@ namespace MagicPodsCore
 {
     static constexpr auto StemControlSetting = "aap_stem_control";
 
+    void AapStemRouting::SetNormal(AapDevice& device, unsigned char mask)
+    {
+        std::lock_guard lock{mutex};
+        normal = mask;
+        if (device.GetClientState() == ClientState::Connected)
+            device.SendData(AapSetStemControl(normal | microphone));
+    }
+
+    void AapStemRouting::SetMicrophone(AapDevice& device, unsigned char mask)
+    {
+        std::lock_guard lock{mutex};
+        if (microphone == mask)
+            return;
+        microphone = mask;
+        if (device.GetClientState() == ClientState::Connected)
+            device.SendData(AapSetStemControl(normal | microphone));
+    }
+
     nlohmann::json AapStemControlCapability::CreateJsonBody()
     {
         auto bodyJson = nlohmann::json::object();
@@ -21,7 +39,8 @@ namespace MagicPodsCore
     {
     }
 
-    AapStemControlCapability::AapStemControlCapability(AapDevice& device) : AapCapability("stemControl", false, device)
+    AapStemControlCapability::AapStemControlCapability(AapDevice& device, std::shared_ptr<AapStemRouting> routing)
+        : AapCapability("stemControl", false, device), routing(std::move(routing))
     {
         clientStateChangedEventId = device.GetClientStateChangedEvent().Subscribe([this](size_t, ClientState state){
             if (state == ClientState::Connected){
@@ -32,9 +51,10 @@ namespace MagicPodsCore
                 else if (setting.has_value())
                     Logger::Error("StemControl setting has unexpected value: %lld", static_cast<long long>(setting.value()));
 
-                // Stem control is disabled by default, so there is no need to send the default state.
-                if (option != 0)
-                    SendData(AapSetStemControl(option));
+                // Only pairs that have used mic gestures need zero explicitly
+                // reapplied after a previous controller exited unexpectedly.
+                if (option != 0 || this->device.LoadSettingString(AapStemRouting::MicrophoneGestureSetting))
+                    this->routing->SetNormal(this->device, option);
                 isAvailable = true;
                 Logger::Info("StemControl updated: %u", static_cast<unsigned int>(option));
                 _onChanged.FireEvent(*this);
@@ -86,7 +106,7 @@ namespace MagicPodsCore
 
         unsigned char modes = static_cast<unsigned char>(selected);
 
-        SendData(AapSetStemControl(modes));
+        routing->SetNormal(device, modes);
         device.SaveSettingInt(StemControlSetting, modes);
 
         if (option != modes){

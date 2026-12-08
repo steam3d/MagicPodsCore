@@ -44,6 +44,11 @@ namespace MagicPodsCore{
         }
     };
     
+    struct SourceMuteState {
+        uint32_t index;
+        bool muted;
+    };
+
     class PulseAudioClient{
         public:
             PulseAudioClient();
@@ -53,6 +58,9 @@ namespace MagicPodsCore{
             std::optional<CardInfo> GetCardInfoByIndex(uint32_t index);
             std::optional<uint32_t> LoadModule(const std::string& name, const std::string& arguments);
             bool UnloadModule(uint32_t index);
+            std::optional<bool> IsPipeWireServer();
+            std::optional<SourceMuteState> GetOwnedSourceMute(const std::string& name, const std::string& session);
+            bool SetSourceMute(uint32_t index, bool muted);
             bool SetDefaultSource(const std::string& sourceName);
             std::optional<std::string> GetDefaultSinkName();
             std::optional<SinkInfo> GetSinkInfoByName(const std::string& name);
