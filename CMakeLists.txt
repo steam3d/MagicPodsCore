@@ -21,6 +21,7 @@ add_executable(magicpodscore
     src/audio/AacEldDecoder.cpp
     src/audio/AutomaticGainControl.cpp
     src/audio/MuteChime.cpp
+    src/audio/PairMicrophones.cpp
     src/audio/VirtualMicrophone.cpp
 
     src/sdk/aap/Aes.cpp

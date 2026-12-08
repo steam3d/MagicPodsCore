@@ -168,7 +168,18 @@ DevicesInfoFetcher::~DevicesInfoFetcher()
             if (device->GetAddress() == deviceAddress)
             {
                 device->SetCapabilities(capabilities);
-                break;
+                return;
+            }
+        }
+
+        // Allow an address-specific Off after BlueZ removed the device.
+        if (capabilities.is_object() && capabilities.contains("highResolutionMicrophone")) {
+            const auto& mic = capabilities.at("highResolutionMicrophone");
+            if (mic.is_object() && mic.contains("selected") && mic.at("selected") == false &&
+                _microphones.RemoveDisconnected(deviceAddress)) {
+                auto container = deviceAddress;
+                std::replace(container.begin(), container.end(), ':', '_');
+                _settingsService->SaveSetting(container, "aap_mic", false);
             }
         }
     }
@@ -200,7 +211,7 @@ DevicesInfoFetcher::~DevicesInfoFetcher()
         }
 
         if (AapHelper::IsAapDevice(deviceInfo->GetVendorId(), deviceInfo->GetProductId())){
-            auto newDevice = AapDevice::Create(deviceInfo, _audioClient, _settingsService, _mediaController, _bleService);
+            auto newDevice = AapDevice::Create(deviceInfo, _audioClient, _settingsService, _mediaController, _bleService, _microphones);
             newDevice->GetConnectedPropertyChangedEvent().Subscribe([this](size_t listenerId, bool newValue) {
                 TrySelectNewActiveDevice();
             });

@@ -1141,7 +1141,7 @@ Specifies how a call is ended. If ending a call is assigned to a single press, m
 
 ##### High-resolution microphone
 
-The native HD microphone publishes **MagicPods Virtual Mic** while the connected headphones use stereo A2DP. Select this input in the application. Each pair has its own source name. Core leaves the system’s default input and Bluetooth output profile alone.
+When HD Microphone is enabled and the headphones are connected using stereo A2DP, Core creates **MagicPods Virtual Mic**. Select this input in the application. Each pair has its own source name. Core leaves the system’s default input and Bluetooth output profile alone.
 
 ```json
 {
@@ -1160,7 +1160,9 @@ The native HD microphone publishes **MagicPods Virtual Mic** while the connected
 
 Use `SetCapabilities` to write `selected` or `muteGesture` independently. Both preferences are stored per device. On models with supported stems, `muteGesture` accepts `off` (default), `single`, or `double`. A matching squeeze toggles the virtual input’s mute state. The descending cue confirms mute and the ascending cue confirms unmute. Other stem assignments are preserved. Choosing Off or disabling the mic returns the borrowed stem routing and restores the input’s prior mute when it still matches Core’s last change.
 
-`sourceReady` indicates an identified live source. While ready, `sourceName` identifies it and `muted` reports its mixer state. `framesArriving` indicates recent audio packets from the headphones. `decodedFramesArriving` indicates successful recent decoding for an application recording the virtual input.
+An enabled pair keeps its virtual input and mixer mute state when the Bluetooth connection drops. Core supplies silence until that pair reconnects. Existing recorders can remain attached to the same input. Disabling HD Microphone or exiting Core removes the input.
+
+`sourceReady` indicates that the connected device's microphone controls can access its live source. While ready, `sourceName` identifies it and `muted` reports its mixer state. `framesArriving` indicates recent audio packets from the headphones. `decodedFramesArriving` indicates successful recent decoding for an application recording the virtual input.
 
 Microphone behavior is controlled by global `magicpods` settings:
 

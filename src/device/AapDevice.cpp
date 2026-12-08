@@ -151,7 +151,7 @@ namespace MagicPodsCore
         _volumeSinkName.clear();
     }
 
-    std::shared_ptr<AapDevice> AapDevice::Create(std::shared_ptr<DBusDeviceInfo> deviceInfo, std::shared_ptr<PulseAudioClient> audioClient, std::shared_ptr<SettingsService> settingsService, std::shared_ptr<MediaController> mediaController, std::shared_ptr<DBusBasedBleAdvertisingService> bleService)
+    std::shared_ptr<AapDevice> AapDevice::Create(std::shared_ptr<DBusDeviceInfo> deviceInfo, std::shared_ptr<PulseAudioClient> audioClient, std::shared_ptr<SettingsService> settingsService, std::shared_ptr<MediaController> mediaController, std::shared_ptr<DBusBasedBleAdvertisingService> bleService, PairMicrophones& microphones)
     {
         // Shared from the start, so Init() can already hand a weak reference to the deferred client restart.
         auto device = std::make_shared<AapDevice>(deviceInfo, audioClient, settingsService, mediaController, bleService);
@@ -194,7 +194,7 @@ namespace MagicPodsCore
             device->capabilities.push_back(std::make_unique<AapPressAndHoldAirPodModeAncCapability>(*device));
 
         if (AapHighResolutionMicrophoneCapability::IsSupported(deviceInfo->GetProductId()))
-            device->capabilities.push_back(std::make_unique<AapHighResolutionMicrophoneCapability>(*device, stemRouting));
+            device->capabilities.push_back(std::make_unique<AapHighResolutionMicrophoneCapability>(*device, stemRouting, microphones.Get(device->GetAddress())));
         
         if (AapAncOffModeCapability::IsSupported(deviceInfo->GetProductId()))
             device->capabilities.push_back(std::make_unique<AapAncOffModeCapability>(*device));

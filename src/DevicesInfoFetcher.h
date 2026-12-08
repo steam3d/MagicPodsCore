@@ -5,6 +5,7 @@
 #pragma once
 
 #include "device/Device.h"
+#include "audio/PairMicrophones.h"
 #include "Event.h"
 #include "./dbus/DBusService.h"
 #include "./pulseaudio/PulseAudioClient.h"
@@ -43,6 +44,7 @@ namespace MagicPodsCore {
         void UpdateBleState();
         bool HasAapDevice() const;
 
+        PairMicrophones _microphones;
         std::map<std::string, std::shared_ptr<Device>> _devicesMap{}; // address -> device
         std::shared_ptr<Device> _activeDevice{};
 

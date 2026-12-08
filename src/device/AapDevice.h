@@ -12,6 +12,8 @@
 
 namespace MagicPodsCore
 {
+    class PairMicrophones;
+
     enum class AapVolumeReductionReason
     {
         EarDetection,
@@ -56,6 +58,6 @@ namespace MagicPodsCore
         void FireAnimation(const nlohmann::json &json);
         void StartVolumeReduction(AapVolumeReductionReason reason, int percent);
         void StopVolumeReduction(AapVolumeReductionReason reason);
-        static std::shared_ptr<AapDevice> Create(std::shared_ptr<DBusDeviceInfo> deviceInfo, std::shared_ptr<PulseAudioClient> audioClient, std::shared_ptr<SettingsService> settingsService, std::shared_ptr<MediaController> mediaController, std::shared_ptr<DBusBasedBleAdvertisingService> bleService);
+        static std::shared_ptr<AapDevice> Create(std::shared_ptr<DBusDeviceInfo> deviceInfo, std::shared_ptr<PulseAudioClient> audioClient, std::shared_ptr<SettingsService> settingsService, std::shared_ptr<MediaController> mediaController, std::shared_ptr<DBusBasedBleAdvertisingService> bleService, PairMicrophones& microphones);
     };
 }

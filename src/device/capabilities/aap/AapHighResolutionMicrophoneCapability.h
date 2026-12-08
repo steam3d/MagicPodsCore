@@ -8,7 +8,7 @@
 #include "AapCapability.h"
 #include "AapStemControlCapability.h"
 #include "audio/MuteChime.h"
-#include "audio/VirtualMicrophone.h"
+#include "audio/PairMicrophones.h"
 #include "sdk/aap/watchers/AapMicrophoneWatcher.h"
 #include "settings/SettingsService.h"
 
@@ -52,7 +52,6 @@ namespace MagicPodsCore
         bool _framesArriving{};
         bool _decodedFramesArriving{};
         std::atomic<bool> _muted{false};
-        std::optional<bool> _originalMute, _lastMuteWrite;
         std::atomic<int64_t> _lastDecodedTime{0};
         int64_t _streamStartedTime{};
         bool _keepMicrophoneActive{true};
@@ -83,7 +82,8 @@ namespace MagicPodsCore
         std::mutex _audioQueueMutex{};
         std::condition_variable _audioQueueCondition{};
 
-        std::unique_ptr<VirtualMicrophone> _virtualMicrophone{};
+        std::shared_ptr<PairMicrophone> _pair;
+        uint64_t _owner;
         std::shared_ptr<SettingsService> _settingsService{};
 
         AapMicrophoneWatcher _microphoneWatcher{};
@@ -102,9 +102,9 @@ namespace MagicPodsCore
         void DecodeLoop(std::unique_ptr<class AacEldDecoder> decoder, std::unique_ptr<VirtualMicrophoneOutput> output);
         void UpdateMuteControls(bool stereo, bool recording);
         void ReleaseMuteControls();
-        void StopAudio();
+        void DetachAudio();
+        bool RestorePublisherMute();
         bool IsStereo();
-        bool WriteMute(const SourceMuteState& source, bool muted);
         void UpdateCaptureState(bool active, const std::optional<std::string>& application = std::nullopt);
         void NotifyLevelChanged();
         bool GetDeviceSetting(const std::string& settingName, bool defaultValue);
@@ -117,7 +117,7 @@ namespace MagicPodsCore
         void Reset() override;
 
     public:
-        AapHighResolutionMicrophoneCapability(AapDevice& device, std::shared_ptr<AapStemRouting> routing);
+        AapHighResolutionMicrophoneCapability(AapDevice& device, std::shared_ptr<AapStemRouting> routing, std::shared_ptr<PairMicrophone> pair);
         ~AapHighResolutionMicrophoneCapability() override;
         static bool IsSupported(unsigned short model);
         void SetFromJson(const nlohmann::json& json) override;
