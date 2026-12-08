@@ -5,6 +5,7 @@
 #include "TestsAapBle.h"
 #include "device/capabilities/aap/AppAnimationCapability.h"
 #include "device/capabilities/aap/AapHighResolutionMicrophoneCapability.h"
+#include "device/capabilities/aap/ExternalHighResolutionMicrophoneCapability.h"
 #include "device/capabilities/aap/AapCustomEqCapability.h"
 #include "device/capabilities/aap/AapStemControlCapability.h"
 #include "sdk/aap/enums/AapModelIds.h"
@@ -62,6 +63,7 @@ TestsAapBle::TestsAapBle()
     Test("TestMicrophoneWatcherRejectsTruncatedFrame", TestMicrophoneWatcherRejectsTruncatedFrame());
     Test("TestMicrophoneStreamRequests", TestMicrophoneStreamRequests());
     Test("TestHighResolutionMicrophoneSupport", TestHighResolutionMicrophoneSupport());
+    Test("TestExternalMicrophoneIgnoresWrites", TestExternalMicrophoneIgnoresWrites());
     Test("TestCustomEqPacket", TestCustomEqPacket());    
     Test("TestHearingProtectionPackets", TestHearingProtectionPackets());
     Test("TestHearingProtectionWatcher", TestHearingProtectionWatcher());
@@ -150,6 +152,17 @@ bool TestsAapBle::TestHighResolutionMicrophoneSupport()
                static_cast<unsigned short>(AapModelIds::airpods5)) &&
            !AapHighResolutionMicrophoneCapability::IsSupported(
                static_cast<unsigned short>(AapModelIds::beatssolo4));
+}
+
+bool TestsAapBle::TestExternalMicrophoneIgnoresWrites()
+{
+    ExternalHighResolutionMicrophoneCapability external;
+    const nlohmann::json expected = {{"highResolutionMicrophone", {{"external", true}, {"readonly", true}}}};
+    if (external.GetAsJson() != expected)
+        return false;
+    external.SetFromJson({{"highResolutionMicrophone", {{"selected", true}}}});
+    external.SetFromJson({{"highResolutionMicrophone", {{"selected", false}, {"external", false}}}});
+    return external.GetAsJson() == expected;
 }
 
 bool TestsAapBle::TestCustomEqPacket()

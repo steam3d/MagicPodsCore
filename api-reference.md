@@ -1156,6 +1156,17 @@ _Disable Conversation Awareness when using the microphone to avoid interference.
 
 `selected` is a writable boolean field.
 
+A launcher that manages the headset microphone itself can set `MAGICPODS_EXTERNAL_HD_MIC=1` in the Core process environment. On supported AirPods, Core then advertises the following read-only capability. The launcher supplies the microphone controls and live state. Core skips native microphone setup and ignores incoming writes to this capability. The device’s saved native microphone preference is available the next time Core runs normally.
+
+```json
+{
+  "highResolutionMicrophone": {
+    "readonly": true,
+    "external": true
+  }
+}
+```
+
 Microphone behavior is controlled by global `magicpods` settings:
 
 - `aap_mic_agc` — automatically adjusts voice volume by boosting quiet speech and reducing loud audio.

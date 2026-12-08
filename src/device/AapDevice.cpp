@@ -27,6 +27,7 @@
 #include "capabilities/aap/AapEarDetectionCapability.h"
 #include "capabilities/aap/AapEarDetectionStateCapability.h"
 #include "capabilities/aap/AapHighResolutionMicrophoneCapability.h"
+#include "capabilities/aap/ExternalHighResolutionMicrophoneCapability.h"
 #include "capabilities/aap/AapCustomEqCapability.h"
 #include "capabilities/aap/AapFwInfoCapability.h"
 #include "capabilities/aap/AapHearingProtectionCapability.h"
@@ -38,6 +39,9 @@
 #include "sdk/aap/setters/AapEnableNotifications.h"
 #include "sdk/aap/setters/AapPrivateKeys.h"
 #include "capabilities/cmn/CmnBluetoothCodecCapability.h"
+
+#include <cstdlib>
+#include <string_view>
 
 namespace MagicPodsCore
 {
@@ -193,7 +197,13 @@ namespace MagicPodsCore
             device->capabilities.push_back(std::make_unique<AapPressAndHoldAirPodModeAncCapability>(*device));
 
         if (AapHighResolutionMicrophoneCapability::IsSupported(deviceInfo->GetProductId()))
-            device->capabilities.push_back(std::make_unique<AapHighResolutionMicrophoneCapability>(*device));
+        {
+            const char* external = std::getenv("MAGICPODS_EXTERNAL_HD_MIC");
+            if (external && std::string_view{external} == "1")
+                device->capabilities.push_back(std::make_unique<ExternalHighResolutionMicrophoneCapability>());
+            else
+                device->capabilities.push_back(std::make_unique<AapHighResolutionMicrophoneCapability>(*device));
+        }
         
         if (AapAncOffModeCapability::IsSupported(deviceInfo->GetProductId()))
             device->capabilities.push_back(std::make_unique<AapAncOffModeCapability>(*device));
