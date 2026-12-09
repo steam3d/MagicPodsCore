@@ -43,7 +43,9 @@ namespace MagicPodsCore
     {
     private:
         std::shared_ptr<PulseAudioClient> _audioClient{};
-        std::optional<uint32_t> _moduleIndex{};
+        std::optional<NativePipeSource> _module{};
+        int _directoryLock{-1};
+        std::string _directory;
         std::string _fifoPath{};
 
         std::string _sourceName;
@@ -68,6 +70,8 @@ namespace MagicPodsCore
         VirtualMicrophone& operator=(const VirtualMicrophone&) = delete;
 
         bool IsOpen() const;
+        std::optional<SourceMuteState> GetMute() const;
+        bool SetMute(uint32_t index, bool muted) const;
         std::unique_ptr<VirtualMicrophoneOutput> OpenOutput(bool useAutomaticGainControl) const;
         std::optional<std::string> GetConsumer() const;
     };

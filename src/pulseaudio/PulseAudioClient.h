@@ -44,6 +44,15 @@ namespace MagicPodsCore{
         }
     };
     
+    enum class PipeSourceAction { Verify, Unload };
+
+    struct NativePipeSource {
+        uint32_t serverCookie;
+        uint32_t module;
+        std::string fifo;
+        int OpenWriter() const;
+    };
+
     struct SourceMuteState {
         uint32_t index;
         bool muted;
@@ -56,11 +65,15 @@ namespace MagicPodsCore{
             bool SetCardProfile(const std::string& name, const std::string& profile);
             std::optional<CardInfo> GetCardInfoByName(const std::string& name);
             std::optional<CardInfo> GetCardInfoByIndex(uint32_t index);
-            std::optional<uint32_t> LoadModule(const std::string& name, const std::string& arguments);
-            bool UnloadModule(uint32_t index);
+            std::optional<NativePipeSource> LoadPipeSource(const std::string& name, const std::string& session,
+                const std::string& directory, const std::string& arguments);
+            bool CheckPipeSource(const NativePipeSource& owner, const std::string& name, const std::string& session,
+                PipeSourceAction action = PipeSourceAction::Verify);
             std::optional<bool> IsPipeWireServer();
-            std::optional<SourceMuteState> GetOwnedSourceMute(const std::string& name, const std::string& session);
-            bool SetSourceMute(uint32_t index, bool muted);
+            std::optional<SourceMuteState> GetOwnedSourceMute(const std::string& name, const std::string& session,
+                const NativePipeSource* native);
+            bool SetOwnedSourceMute(const std::string& name, const std::string& session,
+                const NativePipeSource* native, uint32_t index, bool muted);
             bool SetDefaultSource(const std::string& sourceName);
             std::optional<std::string> GetDefaultSinkName();
             std::optional<SinkInfo> GetSinkInfoByName(const std::string& name);
@@ -70,7 +83,6 @@ namespace MagicPodsCore{
             bool SwitchCardToSpeakers(const CardInfo& card);
             bool SwitchToCard(const CardInfo& card);
             bool FadeSinkVolume(uint32_t sinkIndex, const pa_cvolume& from, const pa_cvolume& to);
-            std::vector<uint32_t> GetModuleIndexesByArgument(const std::string& value);
             std::optional<std::string> GetSourceConsumer(const std::string& sourceName);
             std::string GetNameFromMac(const std::string& mac);
             Event<CardInfo>& GatAudioCardPropertyChangedEvent() {

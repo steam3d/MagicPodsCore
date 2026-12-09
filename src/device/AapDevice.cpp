@@ -61,6 +61,9 @@ namespace MagicPodsCore
     {
         if (_bleService && _getOnAdReceivedEventId != 0)
             _bleService->GetOnAdReceivedEvent().Unsubscribe(_getOnAdReceivedEventId);
+        // Join the reader and microphone monitor while the AAP device and its
+        // event sources still exist. The monitor never traverses listeners.
+        StopWorkersAndClearCapabilities();
     }
 
     void AapDevice::SendData(const AapRequest &setter) //TODO: MAKE COMMON CLASS FOR SETTERS

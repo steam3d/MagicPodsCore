@@ -4,30 +4,55 @@
 #include "VirtualMicrophone.h"
 
 #include <atomic>
+#include <condition_variable>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
-#include <thread>
+#include <optional>
+#include <string>
 
 namespace MagicPodsCore
 {
+    class GestureMute
+    {
+        struct Change { bool original, last; };
+        std::optional<Change> change;
+
+    public:
+        void Observe(bool muted);
+        bool Toggle(bool muted, const std::function<bool(bool)>& write);
+        bool HasChange() const { return change.has_value(); }
+        std::optional<bool> TakeRestoreTarget(std::optional<bool> current);
+    };
+
     // The graph source belongs to the enabled pair, not to a BlueZ object.
     // One transport monitor at a time may write its PCM, change mute, or
     // replace a publisher whose audio server has gone away.
-    struct PairMicrophone
+    struct PairMicrophone : std::enable_shared_from_this<PairMicrophone>
     {
-        std::mutex transport;
+    private:
+        std::mutex control;
+        std::condition_variable transportAvailable;
+        bool transportInUse{};
+        std::atomic<bool> enabled{};
+
+    public:
         std::atomic<uint64_t> generation{};
-        bool offlineReleasePending{};  // protected by the registry mutex
-        std::shared_ptr<PulseAudioClient> audio;
         std::shared_ptr<VirtualMicrophone> source;
-        std::optional<bool> originalMute, lastMuteWrite, confirmedMute;
+        GestureMute gestureMute;
+        std::optional<bool> confirmedMute;
         bool restoreOnOpen{};
 
+        uint64_t Attach(const std::function<bool()>& loadEnabled);
+        bool IsEnabled() const { return enabled.load(); }
+        bool SetEnabled(std::optional<uint64_t> owner, bool value, const std::function<void()>& save);
+        bool BeginTransport(uint64_t owner);
+        void EndTransport();
         bool WriteMute(const SourceMuteState& sourceState, bool muted);
         void RestoreOriginalMute();
         void Close();
         ~PairMicrophone();
-
     };
 
     class PairMicrophones
@@ -41,31 +66,9 @@ namespace MagicPodsCore
             std::lock_guard lock{mutex};
             auto& pair = pairs[address];
             if (!pair) pair = std::make_shared<PairMicrophone>();
-            pair->offlineReleasePending = false;
             return pair;
         }
 
-        bool RemoveDisconnected(const std::string& address)
-        {
-            std::shared_ptr<PairMicrophone> pair;
-            uint64_t generation;
-            {
-                std::lock_guard lock{mutex};
-                auto it = pairs.find(address);
-                if (it == pairs.end()) return false;
-                pair = it->second;
-                if (pair->offlineReleasePending) return true;
-                pair->offlineReleasePending = true;
-                generation = ++pair->generation;
-            }
-            // The retired transport may still be in a bounded Pulse operation.
-            // Never suspend the socket server waiting to join that transport.
-            // Keep the same slot for a reconnect racing this explicit Off.
-            std::thread([pair = std::move(pair), generation] {
-                std::lock_guard lock{pair->transport};
-                if (pair->generation == generation) pair->Close();
-            }).detach();
-            return true;
-        }
+        bool RemoveDisconnected(const std::string& address, const std::function<void()>& saveDisabled);
     };
 }

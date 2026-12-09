@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <atomic>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -14,11 +16,17 @@
 
 namespace MagicPodsCore {
 
+struct MicrophonePreferences {
+    std::atomic<bool> automaticGainControl{true};
+    std::atomic<bool> keepActive{true};
+};
+
 class SettingsService {
 private:
     toml::table _settings{};
     std::string _filePath;
     Event<UpdatedSettingNotification> _onSettingUpdate{};
+    std::shared_ptr<MicrophonePreferences> _microphonePreferences = std::make_shared<MicrophonePreferences>();
 
     void LoadFromFile();
     void WriteToFile();
@@ -44,6 +52,7 @@ private:
 
 public:
     SettingsService(const std::string& filePath);
+    std::shared_ptr<const MicrophonePreferences> GetMicrophonePreferences() const { return _microphonePreferences; }
     const toml::table& GetSettingsAll();
     toml::table GetSettingsAllWrapped();
     const toml::table& GetSettings(const std::string& container);

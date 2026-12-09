@@ -97,6 +97,18 @@ Run
 
 Connect to the WebSocket server at `127.0.0.1:2020` to send commands and receive events.
 
+### Microphone regression tests
+
+Run these commands on Linux with the Core build dependencies and Python 3 installed.
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+The PulseAudio restart test starts a private sound server in a temporary directory. Run it as a regular user with `pulseaudio` and `pactl` installed. CTest reports it as skipped when those prerequisites are missing.
+
 ## API Reference
 
 Explore the WebSocket API, available commands, events, and JSON examples.

@@ -17,16 +17,13 @@ namespace MagicPodsCore
 {
     namespace
     {
-        constexpr auto GlobalSettingsContainer = "magicpods";
         constexpr auto EnabledSetting = "aap_mic";
-        constexpr auto AgcSetting = "aap_mic_agc";
         constexpr auto GestureSetting = AapStemRouting::MicrophoneGestureSetting;
 
         unsigned char GestureMask(const std::string& mode)
         {
             return mode == "single" ? 1 : mode == "double" ? 2 : 0;
         }
-        constexpr auto KeepActiveSetting = "aap_mic_keep_alive";
     }
 
     int64_t AapHighResolutionMicrophoneCapability::GetSteadyMilliseconds()
@@ -35,77 +32,16 @@ namespace MagicPodsCore
             std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
-    bool AapHighResolutionMicrophoneCapability::GetDeviceSetting(const std::string& settingName, bool defaultValue)
-    {
-        const auto value = device.LoadSettingBool(settingName);
-        return value.has_value() ? value.value() : defaultValue;
-    }
-
-    bool AapHighResolutionMicrophoneCapability::GetGlobalSetting(
-        const std::string& settingName,
-        bool defaultValue)
-    {
-        const auto value = _settingsService->GetSetting(GlobalSettingsContainer, settingName);
-        if (value.is_boolean())
-            return value.as_boolean()->get();
-
-        Logger::Error("Failed to read global boolean setting %s", settingName.c_str());
-        return defaultValue;
-    }
-
-    void AapHighResolutionMicrophoneCapability::OnSettingUpdated(
-        const UpdatedSettingNotification& notification)
-    {
-        if (notification.GetContainerName() != GlobalSettingsContainer)
-            return;
-
-        const auto settingName = notification.GetSettingName();
-        if (settingName != AgcSetting &&
-            settingName != KeepActiveSetting)
-        {
-            return;
-        }
-
-        const auto value = notification.GetValue();
-        if (!value.is_boolean())
-        {
-            Logger::Error("Global microphone setting %s must be boolean",
-                std::string{settingName}.c_str());
-            return;
-        }
-
-        const bool enabled = value.as_boolean()->get();
-        {
-            std::lock_guard lock{_stateMutex};
-            if (settingName == AgcSetting)
-                _useAutomaticGainControl = enabled;
-            else if (settingName == KeepActiveSetting)
-                _keepMicrophoneActive = enabled;
-        }
-
-        if (settingName == KeepActiveSetting)
-            _monitorCondition.notify_all();
-    }
-
     AapHighResolutionMicrophoneCapability::AapHighResolutionMicrophoneCapability(AapDevice& device, std::shared_ptr<AapStemRouting> routing, std::shared_ptr<PairMicrophone> pair)
         : AapCapability("highResolutionMicrophone", false, device), _stemRouting(std::move(routing)),
-          _pair(std::move(pair)), _owner(++_pair->generation)
+          _pair(std::move(pair)), _owner(_pair->Attach([&device] {
+              return device.LoadSettingBool(EnabledSetting).value_or(false);
+          })), _preferences(device.GetSettingsService()->GetMicrophonePreferences())
     {
-        _settingsService = device.GetSettingsService();
-        _enabled = GetDeviceSetting(EnabledSetting, false);
-        _useAutomaticGainControl = GetGlobalSetting(AgcSetting, true);
         if (_stemRouting) {
             const auto saved = device.LoadSettingString(GestureSetting);
             if (saved && GestureMask(*saved)) _muteGesture = *saved;
         }
-        _keepMicrophoneActive = GetGlobalSetting(KeepActiveSetting, true);
-
-        _settingsUpdateEventId = _settingsService->GetOnSettingUpdateEvent().Subscribe(
-            [this](size_t, const UpdatedSettingNotification& notification)
-            {
-                OnSettingUpdated(notification);
-            });
-
         _microphoneWatcherEventId = _microphoneWatcher.GetEvent().Subscribe(
             [this](size_t, const AapMicrophoneWatcher::AudioFrames& frames)
             {
@@ -146,8 +82,7 @@ namespace MagicPodsCore
 
     AapHighResolutionMicrophoneCapability::~AapHighResolutionMicrophoneCapability()
     {
-        _settingsService->GetOnSettingUpdateEvent().Unsubscribe(_settingsUpdateEventId);
-        StopMonitor();
+        PrepareForDeviceShutdown();
         _microphoneWatcher.GetEvent().Unsubscribe(_microphoneWatcherEventId);
     }
 
@@ -174,16 +109,17 @@ namespace MagicPodsCore
     {
         std::lock_guard lock{_stateMutex};
         auto bodyJson = nlohmann::json::object();
-        bodyJson["selected"] = _enabled;
+        const bool enabled = _pair->IsEnabled();
+        bodyJson["selected"] = enabled;
         if (_stemRouting) bodyJson["muteGesture"] = _muteGesture;
         const auto now = GetSteadyMilliseconds();
-        const bool ready = _enabled && _sourceReady && now - _lastSourcePoll < StallTimeout.count();
+        const bool ready = enabled && _sourceReady && now - _lastSourcePoll < StallTimeout.count();
         bodyJson["sourceReady"] = ready;
         if (ready) bodyJson["sourceName"] = _sourceName;
         bodyJson["muted"] = ready && _muted.load();
-        bodyJson["framesArriving"] = _enabled && _microphoneStreamActive && _lastAudioPacketTime > 0 &&
+        bodyJson["framesArriving"] = enabled && _microphoneStreamActive && _lastAudioPacketTime > 0 &&
             now - _lastAudioPacketTime < StallTimeout.count();
-        bodyJson["decodedFramesArriving"] = _enabled && _captureActive && _lastDecodedTime > 0 &&
+        bodyJson["decodedFramesArriving"] = enabled && _captureActive && _lastDecodedTime > 0 &&
             now - _lastDecodedTime < StallTimeout.count();
         return bodyJson;
     }
@@ -195,7 +131,7 @@ namespace MagicPodsCore
                 std::lock_guard lock{_stateMutex};
                 const bool matched = (_armedMask == 1 && press->Press == AapStemControlPress::SinglePress) ||
                                      (_armedMask == 2 && press->Press == AapStemControlPress::DoublePress);
-                if (_pair->generation == _owner && _enabled && matched && _armedMask == GestureMask(_muteGesture)) {
+                if (_pair->generation == _owner && _pair->IsEnabled() && matched && _armedMask == GestureMask(_muteGesture)) {
                     // A late Pulse response must never replay old squeezes.
                     if (_pendingPresses.size() == 8) _pendingPresses.pop_front();
                     _pendingPresses.push_back(GetSteadyMilliseconds());
@@ -228,14 +164,14 @@ namespace MagicPodsCore
     {
         if (_pair->generation != _owner) return;
         std::lock_guard lifecycleLock{_monitorLifecycleMutex};
+        if (_stopMonitor) return;
         if (!_monitorThread.joinable()) {
-            _stopMonitor = false;
             _monitorThread = std::thread(&AapHighResolutionMicrophoneCapability::MonitorLoop, this);
         }
         _monitorCondition.notify_one();
     }
 
-    void AapHighResolutionMicrophoneCapability::StopMonitor()
+    void AapHighResolutionMicrophoneCapability::PrepareForDeviceShutdown()
     {
         std::lock_guard lifecycleLock{_monitorLifecycleMutex};
         _stopMonitor = true;
@@ -267,7 +203,7 @@ namespace MagicPodsCore
         const bool decoded = _captureActive && _lastDecodedTime > 0 && now - _lastDecodedTime < StallTimeout.count();
         auto readSource = [&]() {
             return _pair->source && _pair->source->IsOpen() && stereo ?
-                device.GetAudioClient()->GetOwnedSourceMute(_pair->source->GetSourceName(), _pair->source->GetSessionId()) :
+                _pair->source->GetMute() :
                 std::optional<SourceMuteState>{};
         };
         auto source = readSource();
@@ -279,9 +215,10 @@ namespace MagicPodsCore
             std::lock_guard lock{_stateMutex};
             revision = _gestureRevision;
             priorMute = _muted;
-            const bool ready = source && _enabled && !_stopMonitor;
-            mask = ready && (frames || (!_keepMicrophoneActive && !recording)) ? GestureMask(_muteGesture) : 0;
-            release = !_enabled || _muteGesture == "off";
+            const bool enabled = _pair->IsEnabled();
+            const bool ready = source && enabled && !_stopMonitor;
+            mask = ready && (frames || (!_preferences->keepActive && !recording)) ? GestureMask(_muteGesture) : 0;
+            release = !enabled || _muteGesture == "off";
             bindingChanged = mask != _appliedMask;
             if (bindingChanged || _armedMask != mask) {
                 _armedMask = 0;
@@ -292,7 +229,7 @@ namespace MagicPodsCore
         }
         // Never wait for Pulse, the chime worker, or a transport write while
         // holding the lock used by WebSocket status and the Bluetooth reader.
-        if (bindingChanged || (release && _pair->lastMuteWrite)) {
+        if (bindingChanged || (release && _pair->gestureMute.HasChange())) {
             if (release) ReleaseMuteControls();
             else _chime.Stop();
             if (_stemRouting) _stemRouting->SetMicrophone(device, mask);
@@ -305,16 +242,14 @@ namespace MagicPodsCore
         }
         auto current = [&] {
             std::lock_guard lock{_stateMutex};
-            return !_stopMonitor && _pair->generation == _owner && _enabled && _gestureRevision == revision && _armedMask == mask && mask;
+            return !_stopMonitor && _pair->generation == _owner && _pair->IsEnabled() && _gestureRevision == revision && _armedMask == mask && mask;
         };
         for (const auto pressedAt : presses) {
             if (!current() || GetSteadyMilliseconds() - pressedAt > 1000) continue;
             source = readSource();
             if (!source || !current() || GetSteadyMilliseconds() - pressedAt > 1000) break;
-            if (!_pair->lastMuteWrite || *_pair->lastMuteWrite != source->muted) _pair->originalMute = source->muted;
             const bool target = !source->muted;
-            _pair->lastMuteWrite = target;
-            if (!_pair->WriteMute(*source, target)) {
+            if (!_pair->gestureMute.Toggle(source->muted, [&](bool muted) { return _pair->WriteMute(*source, muted); })) {
                 source = readSource();
                 break;
             }
@@ -331,7 +266,7 @@ namespace MagicPodsCore
         bool changed;
         {
             std::lock_guard lock{_stateMutex};
-            const bool ready = source && _enabled && !_stopMonitor && _gestureRevision == revision;
+            const bool ready = source && _pair->IsEnabled() && !_stopMonitor && _gestureRevision == revision;
             const bool muted = ready && source->muted;
             changed = _sourceReady != ready || priorMute != muted || _framesArriving != frames ||
                 _decodedFramesArriving != decoded;
@@ -341,11 +276,12 @@ namespace MagicPodsCore
             if (ready) {
                 _muted = muted;
                 _pair->confirmedMute = muted;
+                _pair->gestureMute.Observe(muted);
             }
             _framesArriving = frames;
             _decodedFramesArriving = decoded;
         }
-        if (changed) _onChanged.FireEvent(*this);
+        if (changed) device.NotifyStatusChanged();
     }
 
     void AapHighResolutionMicrophoneCapability::DetachAudio()
@@ -365,13 +301,12 @@ namespace MagicPodsCore
             _lastSourcePoll = 0;
             _sourceName.clear();
         }
-        if (changed && !_stopMonitor && _pair->generation == _owner) _onChanged.FireEvent(*this);
+        if (changed && !_stopMonitor && _pair->generation == _owner) device.NotifyStatusChanged();
     }
 
     bool AapHighResolutionMicrophoneCapability::RestorePublisherMute()
     {
-        const auto source = device.GetAudioClient()->GetOwnedSourceMute(
-            _pair->source->GetSourceName(), _pair->source->GetSessionId());
+        const auto source = _pair->source->GetMute();
         if (!source) return false;
         if (_pair->confirmedMute && source->muted != *_pair->confirmedMute &&
             !_pair->WriteMute(*source, *_pair->confirmedMute)) return false;
@@ -385,8 +320,7 @@ namespace MagicPodsCore
     {
         // A replacement device can be created before its predecessor's last
         // reference is dropped. Its worker waits until the old decoder joins.
-        std::unique_lock transport{_pair->transport};
-        if (_pair->generation != _owner || _stopMonitor) return;
+        if (_stopMonitor || !_pair->BeginTransport(_owner)) return;
         _muted = _pair->confirmedMute.value_or(false);
         auto epoch = _connectionEpoch.load();
         auto nextSourceAttempt = std::chrono::steady_clock::time_point{};
@@ -397,12 +331,8 @@ namespace MagicPodsCore
                 DetachAudio();
                 epoch = connection;
             }
-            bool enabled, keepAlive;
-            {
-                std::lock_guard lock{_stateMutex};
-                enabled = _enabled;
-                keepAlive = _keepMicrophoneActive;
-            }
+            const bool enabled = _pair->IsEnabled();
+            const bool keepAlive = _preferences->keepActive;
             const auto now = std::chrono::steady_clock::now();
             const bool stereo = enabled && device.GetClientState() == ClientState::Connected && IsStereo();
             if (!enabled) {
@@ -420,7 +350,6 @@ namespace MagicPodsCore
                         AacEldDecoder::SampleRate, AacEldDecoder::Channels, device.GetAddress());
                     nextSourceAttempt = now + std::chrono::seconds(2);
                     if (source->IsOpen()) {
-                        _pair->audio = device.GetAudioClient();
                         _pair->source = std::move(source);
                         _pair->restoreOnOpen = true;
                     }
@@ -446,14 +375,7 @@ namespace MagicPodsCore
             _monitorCondition.wait_for(lock, MonitorInterval);
         }
         DetachAudio();
-        // A websocket Off also wins if the device vanished before this
-        // worker's next iteration. A retired generation cannot close a newer pair.
-        bool enabled;
-        {
-            std::lock_guard lock{_stateMutex};
-            enabled = _enabled;
-        }
-        if (!enabled && _pair->generation == _owner) _pair->Close();
+        _pair->EndTransport();
     }
 
     void AapHighResolutionMicrophoneCapability::StartMicrophoneStream()
@@ -485,13 +407,7 @@ namespace MagicPodsCore
         if (!decoder->IsOpen())
             return false;
 
-        bool useAutomaticGainControl;
-        {
-            std::lock_guard lock{_stateMutex};
-            useAutomaticGainControl = _useAutomaticGainControl;
-        }
-
-        auto output = _pair->source->OpenOutput(useAutomaticGainControl);
+        auto output = _pair->source->OpenOutput(_preferences->automaticGainControl);
         if (!output)
             return false;
 
@@ -629,12 +545,12 @@ namespace MagicPodsCore
         int64_t previous = _lastLevelNotificationTime.load();
         if (now - previous < 100 || !_lastLevelNotificationTime.compare_exchange_strong(previous, now))
             return;
-        _onChanged.FireEvent(*this);
+        device.NotifyStatusChanged();
     }
 
     void AapHighResolutionMicrophoneCapability::SetFromJson(const nlohmann::json& json)
     {
-        if (_pair->generation != _owner || !json.contains(name) || !json.at(name).is_object())
+        if (!json.contains(name) || !json.at(name).is_object())
             return;
 
         const auto& capability = json.at(name);
@@ -644,21 +560,25 @@ namespace MagicPodsCore
         if (gesture != capability.end() && (!_stemRouting || !gesture->is_string() ||
             (*gesture != "off" && *gesture != "single" && *gesture != "double"))) return;
 
-        bool selectionChanged, gestureChanged, enabled;
+        bool selectionChanged = false;
+        if (selection != capability.end()) {
+            const bool enabled = selection->get<bool>();
+            selectionChanged = _pair->SetEnabled(_owner, enabled, [&] {
+                device.SaveSettingBool(EnabledSetting, enabled);
+            });
+        }
+        if (_pair->generation != _owner) return;
+        bool gestureChanged;
         std::string mode;
         {
             std::lock_guard lock{_stateMutex};
-            enabled = selection == capability.end() ? _enabled : selection->get<bool>();
             mode = gesture == capability.end() ? _muteGesture : gesture->get<std::string>();
-            selectionChanged = _enabled != enabled;
             gestureChanged = _muteGesture != mode;
             if (!selectionChanged && !gestureChanged) return;
-            _enabled = enabled;
             _muteGesture = mode;
             ++_gestureRevision;
             _pendingPresses.clear();
         }
-        if (selectionChanged) device.SaveSettingBool(EnabledSetting, enabled);
         if (gestureChanged) device.SaveSettingString(GestureSetting, mode);
         StartMonitor();
         _monitorCondition.notify_one();

@@ -36,8 +36,6 @@ namespace MagicPodsCore
         static constexpr std::chrono::milliseconds StallTimeout{2000};
         static constexpr float LevelRelease = 0.85f;
 
-        bool _enabled{false};
-        bool _useAutomaticGainControl{true};
         std::shared_ptr<AapStemRouting> _stemRouting;
         MuteChime _chime;
         std::string _muteGesture{"off"};
@@ -54,7 +52,6 @@ namespace MagicPodsCore
         std::atomic<bool> _muted{false};
         std::atomic<int64_t> _lastDecodedTime{0};
         int64_t _streamStartedTime{};
-        bool _keepMicrophoneActive{true};
 
         std::atomic<bool> _active{false};
         std::atomic<float> _level{0.0f};
@@ -84,16 +81,15 @@ namespace MagicPodsCore
 
         std::shared_ptr<PairMicrophone> _pair;
         uint64_t _owner;
-        std::shared_ptr<SettingsService> _settingsService{};
+        std::shared_ptr<const MicrophonePreferences> _preferences;
 
         AapMicrophoneWatcher _microphoneWatcher{};
         size_t _microphoneWatcherEventId{};
         size_t _clientStateChangedEventId{};
-        size_t _settingsUpdateEventId{};
 
         static int64_t GetSteadyMilliseconds();
         void StartMonitor();
-        void StopMonitor();
+        void PrepareForDeviceShutdown() override;
         void MonitorLoop();
         void StartMicrophoneStream();
         void StopMicrophoneStream();
@@ -107,9 +103,6 @@ namespace MagicPodsCore
         bool IsStereo();
         void UpdateCaptureState(bool active, const std::optional<std::string>& application = std::nullopt);
         void NotifyLevelChanged();
-        bool GetDeviceSetting(const std::string& settingName, bool defaultValue);
-        bool GetGlobalSetting(const std::string& settingName, bool defaultValue);
-        void OnSettingUpdated(const UpdatedSettingNotification& notification);
 
     protected:
         nlohmann::json CreateJsonBody() override;

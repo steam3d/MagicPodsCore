@@ -33,6 +33,8 @@ namespace MagicPodsCore
 
         nlohmann::json GetAsJson();
         virtual void SetFromJson(const nlohmann::json &json);
+        // Stop asynchronous work while the device, transport and listeners still exist.
+        virtual void PrepareForDeviceShutdown() {}
         virtual ~Capability() = default;
     };
 }

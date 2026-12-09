@@ -11,6 +11,11 @@
 #include <pulse/proplist.h>
 #include <thread>
 
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+
 namespace
 {
     bool IsSpeaker(const MagicPodsCore::SinkInfo& sink)
@@ -80,6 +85,7 @@ namespace
             {
                 if (pa_mainloop_iterate(MainLoop, 0, nullptr) < 0)
                 {
+                    pa_operation_cancel(operation);
                     pa_operation_unref(operation);
                     return false;
                 }
@@ -87,10 +93,106 @@ namespace
             }
 
             const bool completed = pa_operation_get_state(operation) == PA_OPERATION_DONE;
+            if (!completed) pa_operation_cancel(operation);
             pa_operation_unref(operation);
             return completed;
         }
     };
+    struct SourceIdentity {
+        uint32_t index, owner;
+        bool muted;
+        std::string session, fifo;
+    };
+
+    std::optional<SourceIdentity> ReadSource(TemporaryPulseConnection& connection, const std::string& name)
+    {
+        std::optional<SourceIdentity> result;
+        auto operation = pa_context_get_source_info_by_name(connection.Context, name.c_str(),
+            [](pa_context*, const pa_source_info* info, int eol, void* userdata) {
+                if (eol || !info) return;
+                const char* session = pa_proplist_gets(info->proplist, "deck.mic.session");
+                const char* fifo = pa_proplist_gets(info->proplist, PA_PROP_DEVICE_STRING);
+                *static_cast<std::optional<SourceIdentity>*>(userdata) = SourceIdentity{
+                    info->index, info->owner_module, info->mute != 0, session ? session : "", fifo ? fifo : ""};
+            }, &result);
+        return connection.Wait(operation) ? result : std::nullopt;
+    }
+
+    std::optional<uint32_t> ServerCookie(TemporaryPulseConnection& connection)
+    {
+        std::optional<uint32_t> cookie;
+        auto op = pa_context_get_server_info(connection.Context, [](pa_context*, const pa_server_info* info, void* user) {
+            if (info) *static_cast<std::optional<uint32_t>*>(user) = info->cookie;
+        }, &cookie);
+        return connection.Wait(op) ? cookie : std::nullopt;
+    }
+
+    std::optional<SourceIdentity> ReadOwnedSource(TemporaryPulseConnection& connection,
+        const std::string& name, const std::string& session, const MagicPodsCore::NativePipeSource* native)
+    {
+        if (native && ServerCookie(connection) != native->serverCookie) return std::nullopt;
+        const auto source = ReadSource(connection, name);
+        if (!source || source->session != session) return std::nullopt;
+        if (native && (source->owner != native->module || source->fifo != native->fifo)) return std::nullopt;
+        return source;
+    }
+
+    bool IsPipeModule(TemporaryPulseConnection& connection, uint32_t index)
+    {
+        bool pipe = false;
+        auto op = pa_context_get_module_info(connection.Context, index, [](pa_context*, const pa_module_info* info, int eol, void* user) {
+            if (!eol && info && info->name) *static_cast<bool*>(user) = std::string_view(info->name) == "module-pipe-source";
+        }, &pipe);
+        return connection.Wait(op) && pipe;
+    }
+
+    bool Unload(TemporaryPulseConnection& connection, uint32_t index)
+    {
+        bool success = false;
+        auto op = pa_context_unload_module(connection.Context, index,
+            [](pa_context*, int result, void* user) { *static_cast<bool*>(user) = result != 0; }, &success);
+        return connection.Wait(op) && success;
+    }
+
+    bool SameFifo(const struct stat& a, const struct stat& b)
+    {
+        return S_ISFIFO(a.st_mode) && a.st_uid == geteuid() && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    }
+
+    std::string Receipt(const MagicPodsCore::NativePipeSource& owner)
+    {
+        return owner.fifo + "." + std::to_string(owner.serverCookie) + "." + std::to_string(owner.module) + ".owner";
+    }
+
+    bool DetachFifo(const MagicPodsCore::NativePipeSource& owner, struct stat& receipt)
+    {
+        if (lstat(Receipt(owner).c_str(), &receipt) < 0 || !S_ISFIFO(receipt.st_mode) || receipt.st_uid != geteuid())
+            return false;
+        struct stat named{};
+        if (lstat(owner.fifo.c_str(), &named) < 0) return errno == ENOENT;
+        return SameFifo(named, receipt) && unlink(owner.fifo.c_str()) == 0;
+    }
+
+    bool ReleasePipe(TemporaryPulseConnection& connection, const MagicPodsCore::NativePipeSource& owner)
+    {
+        struct stat before{}, after{};
+        if (!DetachFifo(owner, before) || !Unload(connection, owner.module)) return false;
+        const auto guard = Receipt(owner);
+        if (lstat(guard.c_str(), &after) == 0 && SameFifo(before, after)) unlink(guard.c_str());
+        return true;
+    }
+
+    bool IsSessionToken(const std::string& token)
+    {
+        if (token.size() != 36) return false;
+        for (size_t n = 0; n < token.size(); ++n) {
+            if (n == 8 || n == 13 || n == 18 || n == 23) {
+                if (token[n] != '-') return false;
+            } else if (!std::isxdigit(static_cast<unsigned char>(token[n]))) return false;
+        }
+        return true;
+    }
+
 }
 
 namespace MagicPodsCore
@@ -263,74 +365,89 @@ namespace MagicPodsCore
             return card.first ? std::optional<CardInfo>(card.second) : std::nullopt;
     }
 
-    std::optional<uint32_t> PulseAudioClient::LoadModule(const std::string& name, const std::string& arguments)
+    int NativePipeSource::OpenWriter() const
     {
-        TemporaryPulseConnection connection{};
-        if (!connection.Connect("MagicPodsCore-ModuleLoader"))
-            return std::nullopt;
+        const int fd = open(Receipt(*this).c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) return -1;
+        struct stat opened{}, named{}, receipt{};
+        if (fstat(fd, &opened) == 0 && lstat(fifo.c_str(), &named) == 0 && SameFifo(opened, named) && DetachFifo(*this, receipt) && SameFifo(opened, receipt))
+            return fd;
+        close(fd);
+        return -1;
+    }
+
+    std::optional<NativePipeSource> PulseAudioClient::LoadPipeSource(const std::string& name, const std::string& session,
+        const std::string& directory, const std::string& arguments)
+    {
+        TemporaryPulseConnection connection;
+        if (!connection.Connect("MagicPodsCore-ModuleLoader")) return std::nullopt;
+        const auto cookie = ServerCookie(connection);
+        if (!cookie) return std::nullopt;
+
+        if (const auto old = ReadSource(connection, name)) {
+            // With the per-pair lock held, an old instance's FIFO is either
+            // unlinked or still matches its hard-link receipt after partial setup.
+            if (!IsSessionToken(old->session) || old->fifo != directory + "/" + old->session + ".fifo" ||
+                !IsPipeModule(connection, old->owner) || !ReleasePipe(connection, {*cookie, old->owner, old->fifo}))
+                return std::nullopt;
+        }
 
         uint32_t index = PA_INVALID_INDEX;
-        auto operation = pa_context_load_module(
-            connection.Context,
-            name.c_str(),
-            arguments.c_str(),
-            [](pa_context*, uint32_t moduleIndex, void* userdata)
-            {
-                *static_cast<uint32_t*>(userdata) = moduleIndex;
-            },
-            &index);
-
-        if (!connection.Wait(operation) || index == PA_INVALID_INDEX)
+        auto operation = pa_context_load_module(connection.Context, "module-pipe-source", arguments.c_str(),
+            [](pa_context*, uint32_t value, void* user) { *static_cast<uint32_t*>(user) = value; }, &index);
+        if (!connection.Wait(operation) || index == PA_INVALID_INDEX) return std::nullopt;
+        const auto fifo = directory + "/" + session + ".fifo";
+        // Pulse creates the FIFO itself. Record its inode before looking up
+        // the source or opening the writer so a failed writer can be recovered.
+        struct stat created{};
+        if (lstat(fifo.c_str(), &created) < 0 || !S_ISFIFO(created.st_mode) || created.st_uid != geteuid())
             return std::nullopt;
-        return index;
-    }
-
-    bool PulseAudioClient::UnloadModule(uint32_t index)
-    {
-        TemporaryPulseConnection connection{};
-        if (!connection.Connect("MagicPodsCore-ModuleLoader"))
-            return false;
-
-        bool success = false;
-        auto operation = pa_context_unload_module(
-            connection.Context,
-            index,
-            [](pa_context*, int result, void* userdata)
-            {
-                *static_cast<bool*>(userdata) = result != 0;
-            },
-            &success);
-
-        return connection.Wait(operation) && success;
-    }
-
-    std::optional<SourceMuteState> PulseAudioClient::GetOwnedSourceMute(const std::string& name, const std::string& session)
-    {
-        TemporaryPulseConnection connection{};
-        if (session.empty() || !connection.Connect("MagicPodsCore-MicState"))
+        const NativePipeSource owner{*cookie, index, fifo};
+        const auto guard = Receipt(owner);
+        if (link(fifo.c_str(), guard.c_str()) < 0) {
+            struct stat current{};
+            if (lstat(fifo.c_str(), &current) == 0 && SameFifo(created, current))
+                Unload(connection, index);
             return std::nullopt;
-        struct Result {
-            const std::string& session;
-            std::optional<SourceMuteState> source{};
-        } result{session};
-        auto operation = pa_context_get_source_info_by_name(connection.Context, name.c_str(),
-            [](pa_context*, const pa_source_info* info, int eol, void* userdata)
-            {
-                if (eol || !info || !info->proplist)
-                    return;
-                auto& result = *static_cast<Result*>(userdata);
-                const char* token = pa_proplist_gets(info->proplist, "deck.mic.session");
-                if (token && result.session == token)
-                    result.source = SourceMuteState{info->index, info->mute != 0};
-            }, &result);
-        return connection.Wait(operation) ? result.source : std::nullopt;
+        }
+        const auto source = ReadSource(connection, name);
+        if (!source || source->owner != index || source->session != session || source->fifo != fifo) {
+            // This is the module just created on this same connection; a conflicting
+            // source name may have caused Pulse to assign it a suffixed name.
+            ReleasePipe(connection, owner);
+            return std::nullopt;
+        }
+        return owner;
     }
 
-    bool PulseAudioClient::SetSourceMute(uint32_t index, bool muted)
+    bool PulseAudioClient::CheckPipeSource(const NativePipeSource& owner, const std::string& name,
+        const std::string& session, PipeSourceAction action)
     {
-        TemporaryPulseConnection connection{};
-        if (!connection.Connect("MagicPodsCore-MicMute"))
+        TemporaryPulseConnection connection;
+        if (!connection.Connect("MagicPodsCore-ModuleOwner") || !ReadOwnedSource(connection, name, session, &owner))
             return false;
+        // A pa_context never reconnects. A server restart between verification and
+        // unload fails this operation instead of transferring a numeric module ID.
+        return action == PipeSourceAction::Verify || ReleasePipe(connection, owner);
+    }
+
+    std::optional<SourceMuteState> PulseAudioClient::GetOwnedSourceMute(const std::string& name, const std::string& session,
+        const NativePipeSource* native)
+    {
+        TemporaryPulseConnection connection;
+        if (session.empty() || !connection.Connect("MagicPodsCore-MicState")) return std::nullopt;
+        const auto source = ReadOwnedSource(connection, name, session, native);
+        if (!source) return std::nullopt;
+        return SourceMuteState{source->index, source->muted};
+    }
+
+    bool PulseAudioClient::SetOwnedSourceMute(const std::string& name, const std::string& session,
+        const NativePipeSource* native, uint32_t index, bool muted)
+    {
+        TemporaryPulseConnection connection;
+        if (session.empty() || !connection.Connect("MagicPodsCore-MicMute")) return false;
+        const auto source = ReadOwnedSource(connection, name, session, native);
+        if (!source || source->index != index) return false;
         bool success = false;
         auto operation = pa_context_set_source_mute_by_index(connection.Context, index, muted,
             [](pa_context*, int result, void* userdata) { *static_cast<bool*>(userdata) = result != 0; }, &success);
@@ -617,36 +734,6 @@ namespace MagicPodsCore
         }
 
         return true;
-    }
-
-    std::vector<uint32_t> PulseAudioClient::GetModuleIndexesByArgument(const std::string& value)
-    {
-        TemporaryPulseConnection connection{};
-        if (!connection.Connect("MagicPodsCore-ModuleLoader"))
-            return {};
-
-        struct CallbackData
-        {
-            const std::string& Value;
-            std::vector<uint32_t> Indexes{};
-        } callbackData{value};
-
-        auto operation = pa_context_get_module_info_list(
-            connection.Context,
-            [](pa_context*, const pa_module_info* info, int eol, void* userdata)
-            {
-                if (eol || !info || !info->argument)
-                    return;
-
-                auto& data = *static_cast<CallbackData*>(userdata);
-                if (std::string_view{info->argument}.find(data.Value) != std::string_view::npos)
-                    data.Indexes.push_back(info->index);
-            },
-            &callbackData);
-
-        if (!connection.Wait(operation))
-            return {};
-        return callbackData.Indexes;
     }
 
     std::optional<bool> PulseAudioClient::IsPipeWireServer()

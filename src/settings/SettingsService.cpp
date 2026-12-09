@@ -12,10 +12,34 @@
 
 namespace MagicPodsCore {
 
+namespace {
+    constexpr auto MicAgc = "aap_mic_agc";
+    constexpr auto MicKeepAlive = "aap_mic_keep_alive";
+
+    void UpdateMicrophonePreference(MicrophonePreferences& preferences, std::string_view key,
+                                    toml::node_view<toml::node> value) {
+        if (key != MicAgc && key != MicKeepAlive) return;
+        if (const auto enabled = value.as_boolean()) {
+            auto& preference = key == MicAgc ? preferences.automaticGainControl : preferences.keepActive;
+            preference = enabled->get();
+        } else {
+            Logger::Error("Global microphone setting %s must be boolean", std::string{key}.c_str());
+        }
+    }
+}
+
 SettingsService::SettingsService(const std::string& filePath) : _filePath(filePath), _onSettingUpdate{} {
     LoadFromFile();
     MergeDefaults(_settings, GetDefaults());
     WriteToFile();
+    for (const auto key : {MicAgc, MicKeepAlive})
+        UpdateMicrophonePreference(*_microphonePreferences, key, GetSetting("magicpods", key));
+    // Each BlueZ device shares these values across replacement and teardown.
+    // The listener belongs to the service and captures no device or capability.
+    _onSettingUpdate.Subscribe([preferences = _microphonePreferences](size_t, const UpdatedSettingNotification& update) {
+        if (update.GetContainerName() == "magicpods")
+            UpdateMicrophonePreference(*preferences, update.GetSettingName(), update.GetValue());
+    });
 }
 
 void SettingsService::LoadFromFile() {
@@ -49,8 +73,8 @@ void SettingsService::WriteToFile() {
 toml::table SettingsService::GetDefaults() {
     toml::table magicpods{};
     magicpods.insert_or_assign("animation", true);
-    magicpods.insert_or_assign("aap_mic_agc", true);
-    magicpods.insert_or_assign("aap_mic_keep_alive", true);
+    magicpods.insert_or_assign(MicAgc, true);
+    magicpods.insert_or_assign(MicKeepAlive, true);
     magicpods.insert_or_assign("logLevel", static_cast<int>(LogLevel::Info));
 
     toml::table defaults{};

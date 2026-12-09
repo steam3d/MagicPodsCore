@@ -17,6 +17,10 @@
 #include <future>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <iomanip>
+#include <sstream>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -154,8 +158,7 @@ namespace MagicPodsCore
             // source's thread lives across multiple AirPods transport sessions.
             if (pipeWire)
                 StartPipeWire(sampleRate, channels);
-            else
-                _writer = open(_fifoPath.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+
             started.set_value();
             if (_writer < 0)
                 return;
@@ -209,18 +212,26 @@ namespace MagicPodsCore
         const char* runtime = std::getenv("XDG_RUNTIME_DIR");
         if (!runtime || !*runtime)
             return;
-        _fifoPath = std::string{runtime} + "/" + _sourceName + ".fifo";
-        for (const auto index : _audioClient->GetModuleIndexesByArgument("file=" + _fifoPath + " "))
-            _audioClient->UnloadModule(index);
-        unlink(_fifoPath.c_str());
-        const std::string arguments = StringUtils::Format(
-            "source_name=%s file=%s format=s16le rate=%u channels=%u channel_map=%s "
-            "source_properties=\"device.description='%s' deck.mic.session='%s'\"",
-            _sourceName.c_str(), _fifoPath.c_str(), sampleRate, channels,
-            channels == 1 ? "mono" : "front-left,front-right", Description, _sessionId.c_str());
-        _moduleIndex = _audioClient->LoadModule("module-pipe-source", arguments);
-        if (_moduleIndex)
-            StartWriter(sampleRate, channels, false);
+        _directory = std::string{runtime} + "/" + _sourceName;
+        if (mkdir(_directory.c_str(), 0700) < 0 && errno != EEXIST) return;
+        _directoryLock = open(_directory.c_str(), O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        struct stat directory{};
+        if (_directoryLock < 0 || fstat(_directoryLock, &directory) < 0 || directory.st_uid != geteuid() ||
+            (directory.st_mode & 077) != 0 || flock(_directoryLock, LOCK_EX | LOCK_NB) < 0) return;
+
+        _fifoPath = _directory + "/" + _sessionId + ".fifo";
+        struct stat existing{};
+        if (lstat(_fifoPath.c_str(), &existing) == 0 || errno != ENOENT) return;
+        std::ostringstream arguments;
+        arguments << "source_name=" << _sourceName << " file=" << std::quoted(_fifoPath)
+                  << " format=s16le rate=" << sampleRate << " channels=" << static_cast<unsigned>(channels)
+                  << " channel_map=" << (channels == 1 ? "mono" : "front-left,front-right")
+                  << " source_properties=\"device.description='" << Description << "' deck.mic.session='" << _sessionId << "'\"";
+        _module = _audioClient->LoadPipeSource(_sourceName, _sessionId, _directory, arguments.str());
+        if (_module) {
+            _writer = _module->OpenWriter();
+            if (_writer >= 0) StartWriter(sampleRate, channels, false);
+        }
     }
 
     VirtualMicrophone::~VirtualMicrophone()
@@ -238,16 +249,27 @@ namespace MagicPodsCore
             kill(_publisher, SIGKILL);
             while (waitpid(_publisher, nullptr, 0) == -1 && errno == EINTR) {}
         }
-        if (_moduleIndex.has_value())
-            _audioClient->UnloadModule(*_moduleIndex);
-        if (!_fifoPath.empty())
-            unlink(_fifoPath.c_str());
+        if (_module)
+            _audioClient->CheckPipeSource(*_module, _sourceName, _sessionId, PipeSourceAction::Unload);
+        if (_directoryLock >= 0) close(_directoryLock);
+    }
+
+    std::optional<SourceMuteState> VirtualMicrophone::GetMute() const
+    {
+        if (!_module && _publisher <= 0) return std::nullopt;
+        return _audioClient->GetOwnedSourceMute(_sourceName, _sessionId, _module ? &*_module : nullptr);
+    }
+
+    bool VirtualMicrophone::SetMute(uint32_t index, bool muted) const
+    {
+        if (!_module && _publisher <= 0) return false;
+        return _audioClient->SetOwnedSourceMute(_sourceName, _sessionId, _module ? &*_module : nullptr, index, muted);
     }
 
     bool VirtualMicrophone::IsOpen() const
     {
         if (_publisher <= 0)
-            return _moduleIndex.has_value() && _writer >= 0;
+            return _module && _writer >= 0 && _audioClient->CheckPipeSource(*_module, _sourceName, _sessionId);
         siginfo_t info{};
         return waitid(P_PID, _publisher, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && !info.si_pid;
     }
