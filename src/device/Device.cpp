@@ -14,7 +14,7 @@ namespace MagicPodsCore {
         for (auto& c: capabilities){
             size_t id = c->GetChangedEvent().Subscribe([this](size_t id, const Capability &capability)
             {
-                _onCapabilityChangedEvent.FireEvent(capability);
+                NotifyStatusChanged();
                 Logger::Debug("%s: capability: %s changed", this->GetName().c_str(), capability.GetName().c_str());
             });
             capabilityEventIds.push_back(id);
@@ -185,20 +185,29 @@ namespace MagicPodsCore {
 
     Device::~Device()
     {
-        _deviceInfo->GetConnectionStatus().GetEvent().Unsubscribe(_deviceConnectedStatusChangedEvent);
-        _deviceInfo->GetHandsFreeBatteryStatus().GetEvent().Unsubscribe(_deviceHandsFreeBatteryStatusChangedEvent);
-
-        UnsubscribeCapabilitiesChanges();
-        capabilities.clear();
+        StopWorkersAndClearCapabilities();
 
         if (_client) {
-            _client->Stop();
             _client->GetOnReceivedDataEvent().Unsubscribe(clientReceivedDataEventId);
             _client->GetOnConnectionLostEvent().Unsubscribe(clientConnectionLostEventId);
         }
         Logger::Debug("Device::~Device");
 
         //TODO: Unsubscribe all listeners from all events in device. See the event.h
+    }
+
+    void Device::StopWorkersAndClearCapabilities()
+    {
+        if (_workersStopped) return;
+        _workersStopped = true;
+        std::atomic_store(&_statusNotifications, std::shared_ptr<DeviceStatusNotifications<Device>>{});
+        _deviceInfo->GetConnectionStatus().GetEvent().Unsubscribe(_deviceConnectedStatusChangedEvent);
+        _deviceInfo->GetHandsFreeBatteryStatus().GetEvent().Unsubscribe(_deviceHandsFreeBatteryStatusChangedEvent);
+        for (auto& capability : capabilities)
+            capability->PrepareForDeviceShutdown();
+        if (_client) _client->Stop();
+        UnsubscribeCapabilitiesChanges();
+        capabilities.clear();
     }
 
     void Device::Connect() {

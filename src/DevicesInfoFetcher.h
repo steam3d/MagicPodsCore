@@ -5,6 +5,7 @@
 #pragma once
 
 #include "device/Device.h"
+#include "audio/PairMicrophones.h"
 #include "Event.h"
 #include "./dbus/DBusService.h"
 #include "./pulseaudio/PulseAudioClient.h"
@@ -17,6 +18,7 @@
 #include <functional>
 #include <set>
 #include <map>
+#include <mutex>
 #include <array>
 #include <sdbus-c++/sdbus-c++.h>
 #include <nlohmann/json.hpp>
@@ -43,6 +45,9 @@ namespace MagicPodsCore {
         void UpdateBleState();
         bool HasAapDevice() const;
 
+        PairMicrophones _microphones;
+        // BlueZ updates the device list while the socket loop reads it.
+        mutable std::mutex _devicesMutex;
         std::map<std::string, std::shared_ptr<Device>> _devicesMap{}; // address -> device
         std::shared_ptr<Device> _activeDevice{};
 
@@ -57,8 +62,9 @@ namespace MagicPodsCore {
         // TODO: запретить копирование и перенос
 
         std::set<std::shared_ptr<Device>, DeviceComparator> GetDevices() const;
-        std::shared_ptr<Device> GetDevice(std::string& deviceAddress) const;
+        std::shared_ptr<Device> GetDevice(const std::string& deviceAddress) const;
         std::shared_ptr<Device> GetActiveDevice() const {
+            std::lock_guard lock{_devicesMutex};
             return _activeDevice;
         }
 
@@ -93,7 +99,7 @@ namespace MagicPodsCore {
     private:
         std::shared_ptr<Device> TryCreateDevice(const std::shared_ptr<DBusDeviceInfo>& deviceInfo);
 
-        void ClearAndFillDevicesMap();
+        void FillDevicesMap();
         void TrySelectNewActiveDevice();
 
         public:

@@ -286,18 +286,10 @@ void HandleRequest(auto *ws, std::string_view message, uWS::OpCode opCode, uWS::
     }
 }
 
-void SubscribeAndHandleBroadcastEvents(uWS::App& app, DevicesInfoFetcher& devicesInfoFetcher, SettingsService& settingsService) {
-    auto onCapabilityChangedListener = [&app, &devicesInfoFetcher](std::shared_ptr<Device> device, const Capability& newValues) {
-        if (auto activeDevice = devicesInfoFetcher.GetActiveDevice(); activeDevice && activeDevice->GetAddress() == device->GetAddress()) {
-            Logger::Info("onCapabilityChanged Broadcast was triggered");
-            app.getLoop()->defer([&app, &devicesInfoFetcher](){
-                auto response = MakeGetActiveDeviceInfoResponse(devicesInfoFetcher).dump();
-                app.publish("onCapabilityChanged", response, uWS::OpCode::TEXT, response.length() < 16 * 1024);
-            });
-        }
-    };
-
-    auto onConnectedChangedListener = [&app, &devicesInfoFetcher](std::shared_ptr<Device> device, bool newValue) {
+void SubscribeAndHandleBroadcastEvents(uWS::App& app, DevicesInfoFetcher& devicesInfoFetcher,
+                                       SettingsService& settingsService,
+                                       const std::shared_ptr<DeviceStatusNotifications<Device>>& notifications) {
+    auto onConnectedChangedListener = [&app, &devicesInfoFetcher]() {
         Logger::Info("OnConnectedChanged Broadcast was triggered");
         app.getLoop()->defer([&app, &devicesInfoFetcher]() {
             auto response = MakeGetDeviceResponse(devicesInfoFetcher).dump();
@@ -328,11 +320,9 @@ void SubscribeAndHandleBroadcastEvents(uWS::App& app, DevicesInfoFetcher& device
     };
 
     for (auto& device : devicesInfoFetcher.GetDevices()) {
-        device->GetCapabilityChangedEvent().Subscribe([onCapabilityChangedListener, weakDevice = std::weak_ptr(device)](size_t listenerId, auto& newValues) {
-            onCapabilityChangedListener(weakDevice.lock(), newValues);
-        });
-        device->GetConnectedPropertyChangedEvent().Subscribe([onConnectedChangedListener, weakDevice = std::weak_ptr(device)](size_t listenerId, auto newValue) {
-            onConnectedChangedListener(weakDevice.lock(), newValue);
+        device->SetStatusNotifications(notifications);
+        device->GetConnectedPropertyChangedEvent().Subscribe([onConnectedChangedListener](size_t, bool) {
+            onConnectedChangedListener();
         });
 
         if (auto aap = std::dynamic_pointer_cast<AapDevice>(device)){
@@ -341,12 +331,10 @@ void SubscribeAndHandleBroadcastEvents(uWS::App& app, DevicesInfoFetcher& device
             });
         }
     }
-    devicesInfoFetcher.GetOnDeviceAddEvent().Subscribe([onCapabilityChangedListener, onConnectedChangedListener](size_t listenerId, auto device) {
-        device->GetCapabilityChangedEvent().Subscribe([onCapabilityChangedListener, weakDevice = std::weak_ptr(device)](size_t listenerId, auto& newValues) {
-            onCapabilityChangedListener(weakDevice.lock(), newValues);
-        });
-        device->GetConnectedPropertyChangedEvent().Subscribe([onConnectedChangedListener, weakDevice = std::weak_ptr(device)](size_t listenerId, auto newValue) {
-            onConnectedChangedListener(weakDevice.lock(), newValue);
+    devicesInfoFetcher.GetOnDeviceAddEvent().Subscribe([notifications, onConnectedChangedListener](size_t, const auto& device) {
+        device->SetStatusNotifications(notifications);
+        device->GetConnectedPropertyChangedEvent().Subscribe([onConnectedChangedListener](size_t, bool) {
+            onConnectedChangedListener();
         });
     });
     devicesInfoFetcher.GetOnActiveDeviceChangedEvent().Subscribe([onActiveDeviceChanged](size_t listenerId, auto newDevice) {
@@ -424,8 +412,6 @@ int main(int argc, char** argv) {
 
     std::atomic<bool> initialized{false};
 
-    std::unique_ptr<DevicesInfoFetcher> devicesInfoFetcher;
-
     /* ws->getUserData returns one of these */
     struct PerSocketData {
         /* Fill with user data */
@@ -434,6 +420,14 @@ int main(int argc, char** argv) {
     /* Keep in mind that uWS::SSLApp({options}) is the same as uWS::App() when compiled without SSL support.
      * You may swap to using uWS:App() if you don't need SSL */
     uWS::App app{};
+    std::unique_ptr<DevicesInfoFetcher> devicesInfoFetcher;
+    auto notifications = std::make_shared<DeviceStatusNotifications<Device>>(
+        [loop = app.getLoop()](std::function<void()> task) { loop->defer(std::move(task)); },
+        [&devicesInfoFetcher] { return devicesInfoFetcher->GetActiveDevice(); },
+        [&app](Device& device) {
+            auto response = nlohmann::json{{"info", device.GetAsJson()}}.dump();
+            app.publish("onCapabilityChanged", response, uWS::OpCode::TEXT, response.length() < 16 * 1024);
+        });
 
     app.ws<PerSocketData>("/*", {
         /* Settings */
@@ -499,7 +493,7 @@ int main(int argc, char** argv) {
 
             devicesInfoFetcher = std::make_unique<DevicesInfoFetcher>(settingsService);
 
-            SubscribeAndHandleBroadcastEvents(app, *devicesInfoFetcher, *settingsService);
+            SubscribeAndHandleBroadcastEvents(app, *devicesInfoFetcher, *settingsService, notifications);
 
             Logger::Info("Initialization complete, ready to accept connections");
             initialized.store(true);
@@ -508,4 +502,5 @@ int main(int argc, char** argv) {
             exit(1);
         }
     }).run();
+    notifications->Close();
 }

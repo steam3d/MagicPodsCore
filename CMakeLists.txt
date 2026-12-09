@@ -20,6 +20,8 @@ add_executable(magicpodscore
     src/media/MediaController.cpp
     src/audio/AacEldDecoder.cpp
     src/audio/AutomaticGainControl.cpp
+    src/audio/MuteChime.cpp
+    src/audio/PairMicrophones.cpp
     src/audio/VirtualMicrophone.cpp
 
     src/sdk/aap/Aes.cpp
@@ -184,3 +186,9 @@ target_link_libraries(magicpodscore PRIVATE
     ${PULSEAUDIO_LIBRARIES}
     PkgConfig::FFMPEG
 )
+
+option(BUILD_TESTING "Build the MagicPodsCore regression tests" OFF)
+if(BUILD_TESTING)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

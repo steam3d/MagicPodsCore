@@ -61,6 +61,9 @@ namespace MagicPodsCore
     {
         if (_bleService && _getOnAdReceivedEventId != 0)
             _bleService->GetOnAdReceivedEvent().Unsubscribe(_getOnAdReceivedEventId);
+        // Join the reader and microphone monitor while the AAP device and its
+        // event sources still exist. The monitor never traverses listeners.
+        StopWorkersAndClearCapabilities();
     }
 
     void AapDevice::SendData(const AapRequest &setter) //TODO: MAKE COMMON CLASS FOR SETTERS
@@ -151,7 +154,7 @@ namespace MagicPodsCore
         _volumeSinkName.clear();
     }
 
-    std::shared_ptr<AapDevice> AapDevice::Create(std::shared_ptr<DBusDeviceInfo> deviceInfo, std::shared_ptr<PulseAudioClient> audioClient, std::shared_ptr<SettingsService> settingsService, std::shared_ptr<MediaController> mediaController, std::shared_ptr<DBusBasedBleAdvertisingService> bleService)
+    std::shared_ptr<AapDevice> AapDevice::Create(std::shared_ptr<DBusDeviceInfo> deviceInfo, std::shared_ptr<PulseAudioClient> audioClient, std::shared_ptr<SettingsService> settingsService, std::shared_ptr<MediaController> mediaController, std::shared_ptr<DBusBasedBleAdvertisingService> bleService, PairMicrophones& microphones)
     {
         // Shared from the start, so Init() can already hand a weak reference to the deferred client restart.
         auto device = std::make_shared<AapDevice>(deviceInfo, audioClient, settingsService, mediaController, bleService);
@@ -182,10 +185,11 @@ namespace MagicPodsCore
         device->capabilities.push_back(std::make_unique<AapSleepDetectionCapability>(*device));
         device->capabilities.push_back(std::make_unique<AapPressAndHoldAirPodModeCapability>(*device));
 
-        //setting related
+        std::shared_ptr<AapStemRouting> stemRouting;
         if (AapStemControlCapability::IsSupported(deviceInfo->GetProductId()))
         {
-            device->capabilities.push_back(std::make_unique<AapStemControlCapability>(*device));
+            stemRouting = std::make_shared<AapStemRouting>();
+            device->capabilities.push_back(std::make_unique<AapStemControlCapability>(*device, stemRouting));
             device->capabilities.push_back(std::make_unique<AapStemControlStateCapability>(*device));
         }
 
@@ -193,7 +197,7 @@ namespace MagicPodsCore
             device->capabilities.push_back(std::make_unique<AapPressAndHoldAirPodModeAncCapability>(*device));
 
         if (AapHighResolutionMicrophoneCapability::IsSupported(deviceInfo->GetProductId()))
-            device->capabilities.push_back(std::make_unique<AapHighResolutionMicrophoneCapability>(*device));
+            device->capabilities.push_back(std::make_unique<AapHighResolutionMicrophoneCapability>(*device, stemRouting, microphones.Get(device->GetAddress())));
         
         if (AapAncOffModeCapability::IsSupported(deviceInfo->GetProductId()))
             device->capabilities.push_back(std::make_unique<AapAncOffModeCapability>(*device));

@@ -6,7 +6,9 @@
 #pragma once
 
 #include "AapCapability.h"
-#include "audio/VirtualMicrophone.h"
+#include "AapStemControlCapability.h"
+#include "audio/MuteChime.h"
+#include "audio/PairMicrophones.h"
 #include "sdk/aap/watchers/AapMicrophoneWatcher.h"
 #include "settings/SettingsService.h"
 
@@ -31,19 +33,29 @@ namespace MagicPodsCore
     private:
         static constexpr size_t AudioQueueCapacity = 256;
         static constexpr std::chrono::milliseconds MonitorInterval{400};
-        static constexpr std::chrono::milliseconds A2dpResetDelay{800};
         static constexpr std::chrono::milliseconds StallTimeout{2000};
         static constexpr float LevelRelease = 0.85f;
 
-        bool _enabled{false};
-        bool _useAutomaticGainControl{true};
-        bool _resetA2dp{true};
-        bool _keepMicrophoneActive{true};
+        std::shared_ptr<AapStemRouting> _stemRouting;
+        MuteChime _chime;
+        std::string _muteGesture{"off"};
+        unsigned char _armedMask{};
+        unsigned char _appliedMask{};  // Accessed only by the monitor.
+        std::deque<int64_t> _pendingPresses;
+        uint64_t _gestureRevision{};
+        std::atomic<uint64_t> _connectionEpoch{};
+        int64_t _lastSourcePoll{};
+        bool _sourceReady{};
+        std::string _sourceName;
+        bool _framesArriving{};
+        bool _decodedFramesArriving{};
+        std::atomic<bool> _muted{false};
+        std::atomic<int64_t> _lastDecodedTime{0};
+        int64_t _streamStartedTime{};
 
         std::atomic<bool> _active{false};
         std::atomic<float> _level{0.0f};
         std::atomic<bool> _stopMonitor{false};
-        std::atomic<bool> _monitorRunning{false};
         std::atomic<bool> _microphoneStreamActive{false};
         std::atomic<bool> _captureActive{false};
         std::atomic<bool> _outputBroken{false};
@@ -59,33 +71,38 @@ namespace MagicPodsCore
         std::mutex _monitorMutex{};
         std::condition_variable _monitorCondition{};
 
-        std::deque<AapMicrophoneWatcher::AudioFrames> _audioQueue{};
+        struct CapturedFrames {
+            AapMicrophoneWatcher::AudioFrames frames;
+            bool muted;
+        };
+        std::deque<CapturedFrames> _audioQueue{};
         std::mutex _audioQueueMutex{};
         std::condition_variable _audioQueueCondition{};
 
-        std::unique_ptr<VirtualMicrophone> _virtualMicrophone{};
-        std::shared_ptr<SettingsService> _settingsService{};
+        std::shared_ptr<PairMicrophone> _pair;
+        uint64_t _owner;
+        std::shared_ptr<const MicrophonePreferences> _preferences;
 
         AapMicrophoneWatcher _microphoneWatcher{};
         size_t _microphoneWatcherEventId{};
         size_t _clientStateChangedEventId{};
-        size_t _settingsUpdateEventId{};
 
         static int64_t GetSteadyMilliseconds();
         void StartMonitor();
-        void StopMonitor();
+        void PrepareForDeviceShutdown() override;
         void MonitorLoop();
         void StartMicrophoneStream();
         void StopMicrophoneStream();
         bool StartCapture(const std::optional<std::string>& application);
         void StopCapture();
         void DecodeLoop(std::unique_ptr<class AacEldDecoder> decoder, std::unique_ptr<VirtualMicrophoneOutput> output);
-        void ResetA2dp();
+        void UpdateMuteControls(bool stereo, bool recording);
+        void ReleaseMuteControls();
+        void DetachAudio();
+        bool RestorePublisherMute();
+        bool IsStereo();
         void UpdateCaptureState(bool active, const std::optional<std::string>& application = std::nullopt);
         void NotifyLevelChanged();
-        bool GetDeviceSetting(const std::string& settingName, bool defaultValue);
-        bool GetGlobalSetting(const std::string& settingName, bool defaultValue);
-        void OnSettingUpdated(const UpdatedSettingNotification& notification);
 
     protected:
         nlohmann::json CreateJsonBody() override;
@@ -93,7 +110,7 @@ namespace MagicPodsCore
         void Reset() override;
 
     public:
-        explicit AapHighResolutionMicrophoneCapability(AapDevice& device);
+        AapHighResolutionMicrophoneCapability(AapDevice& device, std::shared_ptr<AapStemRouting> routing, std::shared_ptr<PairMicrophone> pair);
         ~AapHighResolutionMicrophoneCapability() override;
         static bool IsSupported(unsigned short model);
         void SetFromJson(const nlohmann::json& json) override;

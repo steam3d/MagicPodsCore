@@ -5,6 +5,7 @@
 #pragma once
 
 #include "device/capabilities/Capability.h"
+#include "device/DeviceStatusNotifications.h"
 #include "client/Client.h"
 #include "client/ClientState.h"
 #include "Event.h"
@@ -40,12 +41,13 @@ namespace MagicPodsCore {
         Event<bool> _onConnectedPropertyChangedEvent{};
         std::atomic<ClientState> _clientState{ClientState::Disconnected};
         Event<ClientState> _onClientStateChangedEvent{};
-        Event<Capability> _onCapabilityChangedEvent{};
+        std::shared_ptr<DeviceStatusNotifications<Device>> _statusNotifications{};
         Event<uint8_t> _onHandsFreeBatteryPropertyChangedEvent{};
         size_t clientReceivedDataEventId;
         size_t clientConnectionLostEventId{};
         std::atomic<int> _clientReconnectAttempts{0};
         std::atomic<bool> _clientRestartPending{false};
+        bool _workersStopped{};
         size_t _deviceConnectedStatusChangedEvent{};
         size_t _deviceHandsFreeBatteryStatusChangedEvent{};
         virtual void OnResponseDataReceived(const std::vector<unsigned char> &data) = 0;
@@ -64,6 +66,7 @@ namespace MagicPodsCore {
         std::vector<std::unique_ptr<Capability>> capabilities{};
         std::vector<size_t> capabilityEventIds{};
         void Init();
+        void StopWorkersAndClearCapabilities();
         // Lets a device stop the start data early once it served its purpose.
         virtual bool ShouldStopSendingStartData() const { return false; }
 
@@ -134,8 +137,14 @@ namespace MagicPodsCore {
             return _onConnectedPropertyChangedEvent;
         }
 
-        Event<Capability>& GetCapabilityChangedEvent() {
-            return _onCapabilityChangedEvent;
+        void SetStatusNotifications(std::shared_ptr<DeviceStatusNotifications<Device>> notifications) {
+            std::atomic_store(&_statusNotifications, std::move(notifications));
+            NotifyStatusChanged();
+        }
+
+        void NotifyStatusChanged() {
+            if (auto notifications = std::atomic_load(&_statusNotifications))
+                notifications->Post(weak_from_this());
         }
 
         Event<uint8_t>& GetHandsFreeBatteryPropertyChangedEvent() {

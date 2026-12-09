@@ -53,6 +53,7 @@ namespace MagicPodsCore {
 
     bool DevicesInfoFetcher::HasAapDevice() const
     {
+        std::lock_guard lock{_devicesMutex};
         for (const auto& [address, device] : _devicesMap) {
             if (std::dynamic_pointer_cast<AapDevice>(device) != nullptr)
                 return true;
@@ -69,7 +70,7 @@ namespace MagicPodsCore {
                 UpdateBleState();
         });
 
-        ClearAndFillDevicesMap();
+        FillDevicesMap();
 
         UpdateBleState();
 
@@ -80,22 +81,28 @@ namespace MagicPodsCore {
         _dbusService.GetOnDeviceAddedEvent().Subscribe([this](size_t listenerId, const std::shared_ptr<DBusDeviceInfo>& addedDeviceInfo) {
             Logger::Debug("OnDeviceAdded: %s", addedDeviceInfo->GetAddress().c_str());
             Logger::Info("Device with address (add): %s", addedDeviceInfo->GetAddress().c_str());
-            if (!_devicesMap.contains(addedDeviceInfo->GetAddress())) {
+            if (!GetDevice(addedDeviceInfo->GetAddress())) {
                 if (auto device = TryCreateDevice(addedDeviceInfo)) {
-                    _devicesMap.emplace(addedDeviceInfo->GetAddress(), device);
+                    {
+                        std::lock_guard lock{_devicesMutex};
+                        if (!_devicesMap.emplace(addedDeviceInfo->GetAddress(), device).second) return;
+                    }
                     _onDeviceAddEvent.FireEvent(device);
+                    TrySelectNewActiveDevice();
                     UpdateBleState();
                 }
-                //TrySelectNewActiveDevice();
-                // TODO: уведомление о добавлении устройства
             }
         });
 
         _dbusService.GetOnDeviceRemovedEvent().Subscribe([this](size_t listenerId, const std::shared_ptr<DBusDeviceInfo>& removedDeviceInfo) {
             Logger::Debug("OnDeviceRemoved: %s", removedDeviceInfo->GetAddress().c_str());
-            if (_devicesMap.contains(removedDeviceInfo->GetAddress())) {
-                _onDeviceRemoveEvent.FireEvent(_devicesMap.at(removedDeviceInfo->GetAddress()));
-                _devicesMap.erase(removedDeviceInfo->GetAddress());
+            if (auto device = GetDevice(removedDeviceInfo->GetAddress())) {
+                _onDeviceRemoveEvent.FireEvent(device);
+                {
+                    std::lock_guard lock{_devicesMutex};
+                    const auto it = _devicesMap.find(removedDeviceInfo->GetAddress());
+                    if (it != _devicesMap.end() && it->second == device) _devicesMap.erase(it);
+                }
                 UpdateBleState();
             }
 
@@ -116,37 +123,25 @@ DevicesInfoFetcher::~DevicesInfoFetcher()
 
     std::set<std::shared_ptr<Device>, DeviceComparator> DevicesInfoFetcher::GetDevices() const {
         std::set<std::shared_ptr<Device>, DeviceComparator> devices{};
+        std::lock_guard lock{_devicesMutex};
         for (const auto& [key, value] : _devicesMap) {
             devices.emplace(value);
         }
         return devices;
     }
 
-    std::shared_ptr<Device> DevicesInfoFetcher::GetDevice(std::string& deviceAddress) const {
-        for (const auto& [key, value] : _devicesMap) {
-            if (value->GetAddress() == deviceAddress) {
-                return value;
-            }
-        }
-        return nullptr;
+    std::shared_ptr<Device> DevicesInfoFetcher::GetDevice(const std::string& deviceAddress) const {
+        std::lock_guard lock{_devicesMutex};
+        const auto it = _devicesMap.find(deviceAddress);
+        return it == _devicesMap.end() ? nullptr : it->second;
     }
 
     void DevicesInfoFetcher::Connect(const std::string& deviceAddress) {
-        for (const auto& [key, value] : _devicesMap) {
-            if (value->GetAddress() == deviceAddress) {
-                value->Connect();
-                break;
-            }
-        }
+        if (auto device = GetDevice(deviceAddress)) device->Connect();
     }
 
     void DevicesInfoFetcher::Disconnect(const std::string& deviceAddress) {
-        for (const auto& [key, value] : _devicesMap) {
-            if (value->GetAddress() == deviceAddress) {
-                value->Disconnect();
-                break;
-            }
-        }
+        if (auto device = GetDevice(deviceAddress)) device->Disconnect();
     }
 
     void DevicesInfoFetcher::SetCapabilities(const nlohmann::json &json)
@@ -163,12 +158,20 @@ DevicesInfoFetcher::~DevicesInfoFetcher()
         const auto& deviceAddress = arguments.at("address").get_ref<const std::string&>();
         const auto& capabilities = arguments.at("capabilities");
 
-        for (const auto& [key, device] : _devicesMap)
-        {
-            if (device->GetAddress() == deviceAddress)
-            {
-                device->SetCapabilities(capabilities);
-                break;
+        if (auto device = GetDevice(deviceAddress)) {
+            device->SetCapabilities(capabilities);
+            return;
+        }
+
+        // Allow an address-specific Off after BlueZ removed the device.
+        if (capabilities.is_object() && capabilities.contains("highResolutionMicrophone")) {
+            const auto& mic = capabilities.at("highResolutionMicrophone");
+            if (mic.is_object() && mic.contains("selected") && mic.at("selected") == false) {
+                _microphones.RemoveDisconnected(deviceAddress, [&] {
+                    auto container = deviceAddress;
+                    std::replace(container.begin(), container.end(), ':', '_');
+                    _settingsService->SaveSetting(container, "aap_mic", false);
+                });
             }
         }
     }
@@ -200,7 +203,7 @@ DevicesInfoFetcher::~DevicesInfoFetcher()
         }
 
         if (AapHelper::IsAapDevice(deviceInfo->GetVendorId(), deviceInfo->GetProductId())){
-            auto newDevice = AapDevice::Create(deviceInfo, _audioClient, _settingsService, _mediaController, _bleService);
+            auto newDevice = AapDevice::Create(deviceInfo, _audioClient, _settingsService, _mediaController, _bleService, _microphones);
             newDevice->GetConnectedPropertyChangedEvent().Subscribe([this](size_t listenerId, bool newValue) {
                 TrySelectNewActiveDevice();
             });
@@ -239,36 +242,37 @@ DevicesInfoFetcher::~DevicesInfoFetcher()
         return nullptr;
     }
 
-    void DevicesInfoFetcher::ClearAndFillDevicesMap() {
-        _devicesMap.clear();
-        _activeDevice = nullptr;
-
+    void DevicesInfoFetcher::FillDevicesMap() {
+        // Called once during construction, before the BlueZ add/remove subscriptions.
         for (const auto& deviceInfo : _dbusService.GetPairedDevices()) {
             if (auto device = TryCreateDevice(deviceInfo)) {
-                _devicesMap.emplace(deviceInfo->GetAddress(), device);
+                {
+                    std::lock_guard lock{_devicesMutex};
+                    _devicesMap.emplace(deviceInfo->GetAddress(), device);
+                }
                 _onDeviceAddEvent.FireEvent(device);
             }
         }
 
         TrySelectNewActiveDevice();
 
+        std::lock_guard lock{_devicesMutex};
         Logger::Info("Devices created: %zu", _devicesMap.size());
     }
 
     void DevicesInfoFetcher::TrySelectNewActiveDevice() {
-        auto previousActiveDevice = _activeDevice;
-
-        if (_activeDevice != nullptr && (!_devicesMap.contains(_activeDevice->GetAddress()) || !_activeDevice->GetConnected()))
-            _activeDevice = nullptr;
-
-        if (_activeDevice == nullptr && _devicesMap.size() > 0) {
-            for (auto& [address, device] : _devicesMap) {
-                if (device->GetConnected())
-                    _activeDevice = device;
+        std::shared_ptr<Device> previous, next;
+        {
+            std::lock_guard lock{_devicesMutex};
+            previous = _activeDevice;
+            if (previous && previous->GetConnected()) {
+                const auto it = _devicesMap.find(previous->GetAddress());
+                if (it != _devicesMap.end() && it->second == previous) return;
             }
+            for (const auto& [address, device] : _devicesMap)
+                if (device->GetConnected()) next = device;
+            _activeDevice = next;
         }
-
-        if (previousActiveDevice != _activeDevice)
-            _onActiveDeviceChangedEvent.FireEvent(_activeDevice);
+        if (previous != next) _onActiveDeviceChangedEvent.FireEvent(next);
     }
 }
