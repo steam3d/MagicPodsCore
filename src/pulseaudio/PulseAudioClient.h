@@ -44,6 +44,11 @@ namespace MagicPodsCore{
         }
     };
     
+    struct SinkStateInfo {
+        std::string name;
+        bool running{false};
+    };
+
     class PulseAudioClient{
         public:
             PulseAudioClient();
@@ -65,11 +70,16 @@ namespace MagicPodsCore{
             std::vector<uint32_t> GetModuleIndexesByArgument(const std::string& value);
             std::optional<std::string> GetSourceConsumer(const std::string& sourceName);
             std::string GetNameFromMac(const std::string& mac);
+            std::vector<std::string> GetSinkPrefixesFromMac(const std::string& mac);
             Event<CardInfo>& GatAudioCardPropertyChangedEvent() {
                 return _onAudioCardPropertyChangedEvent;
             }
+            Event<SinkStateInfo>& GetAudioSinkStateChangedEvent() {
+                return _onAudioSinkStateChangedEvent;
+            }
         private:
             Event<CardInfo> _onAudioCardPropertyChangedEvent{};
+            Event<SinkStateInfo> _onAudioSinkStateChangedEvent{};
             std::atomic<bool> ready{false};
             std::atomic<bool> stop{false};
             std::thread th;

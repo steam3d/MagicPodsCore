@@ -144,8 +144,24 @@ namespace MagicPodsCore
                 self);
 
             }
+            else if (facility == PA_SUBSCRIPTION_EVENT_SINK && type != PA_SUBSCRIPTION_EVENT_REMOVE) {
+                pa_context_get_sink_info_by_index(
+                c,
+                idx,
+                [](pa_context*, const pa_sink_info* info, int eol, void* userdata)
+                {
+                    auto* self = static_cast<PulseAudioClient*>(userdata);
+                    if (eol || !info || !info->name) return;
+
+                    SinkStateInfo out;
+                    out.name = info->name;
+                    out.running = (info->state == PA_SINK_RUNNING);
+                    self->_onAudioSinkStateChangedEvent.FireEvent(out);
+                },
+                self);
+            }
         }, this);
-        pa_context_subscribe(ctx, static_cast<pa_subscription_mask_t>(PA_SUBSCRIPTION_MASK_CARD), nullptr, nullptr);
+        pa_context_subscribe(ctx, static_cast<pa_subscription_mask_t>(PA_SUBSCRIPTION_MASK_CARD | PA_SUBSCRIPTION_MASK_SINK), nullptr, nullptr);
 
         th = std::thread(&PulseAudioClient::MainLoop, this);
     }
@@ -676,6 +692,16 @@ namespace MagicPodsCore
                [](unsigned char c){ return std::toupper(c); });
 
         return "bluez_card." + name;
+    }
+
+    std::vector<std::string> PulseAudioClient::GetSinkPrefixesFromMac(const std::string &mac)
+    {
+        std::string name = mac;
+        std::replace(name.begin(), name.end(), ':', '_');
+        std::transform(name.begin(), name.end(), name.begin(),
+               [](unsigned char c){ return std::toupper(c); });
+
+        return {"bluez_output." + name, "bluez_sink." + name};
     }
 
     void PulseAudioClient::MainLoop()

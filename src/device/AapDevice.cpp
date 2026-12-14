@@ -33,6 +33,7 @@
 #include "capabilities/aap/AapHearingProtectionStrengthCapability.h"
 #include "capabilities/aap/AapOptimizedChargeCapability.h"
 #include "capabilities/aap/AapSleepDetectionCapability.h"
+#include "capabilities/aap/AapOwnsConnectionCapability.h"
 #include "sdk/aap/setters/AapInit.h"
 #include "sdk/aap/setters/AapInitExt.h"
 #include "sdk/aap/setters/AapEnableNotifications.h"
@@ -200,6 +201,9 @@ namespace MagicPodsCore
 
         if (AapDigitalCrownCapability::IsSupported(deviceInfo->GetProductId()))
             device->capabilities.push_back(std::make_unique<AapDigitalCrownCapability>(*device));
+
+        if (AapOwnsConnectionCapability::IsSupported(deviceInfo->GetProductId()))
+            device->capabilities.push_back(std::make_unique<AapOwnsConnectionCapability>(*device));
 
         device->_clientStartData.push_back(AapInit{}.Request());
         device->_clientStartData.push_back(AapEnableNotifications{AapNotificationsMode::Unknown2}.Request());

@@ -1162,6 +1162,21 @@ Microphone behavior is controlled by global `magicpods` settings:
 - `aap_mic_a2dp_reset` — restarts Bluetooth audio after switching the microphone to fix audio playing through only one AirPod. May cause a brief pause and a volume notification.
 - `aap_mic_keep_alive` — keeps the AirPods microphone active while connected and High-Resolution Microphone is enabled. Recommended for using Push-to-Talk in apps.
 
+##### Connection ownership (multi-device switching)
+
+Claims AAP connection ownership (`OwnsConnection`) automatically when Linux starts playing audio to the device or activates its Bluetooth audio profile, enabling seamless switching between Linux and Apple devices. Disabled by default; requires `DeviceID = bluetooth:004C:0000:0000` in `/etc/bluetooth/main.conf` on supported H1/H2 models.
+
+```json
+{
+  "ownConnection": {
+    "readonly": false,
+    "selected": false
+  }
+}
+```
+
+`selected` is a writable boolean field (`own_connection` per-device setting, default `false`).
+
 ## Settings
 
 A general settings storage. Settings are stored in containers in TOML format. Container names must use only Latin characters; the names must not include magicpods or MAC addresses. Allowed separators are _, -, or camelCase. Supported types are bool, string, int, and float.
