@@ -132,19 +132,29 @@ namespace MagicPodsCore
         watcher.ProcessResponse(data);
     }
 
+    void AapEarDetectionCapability::Reset()
+    {
+        hasReceivedState = false;
+        option = DeviceEarDetectionData{};
+        AapCapability::Reset();
+    }
+
     AapEarDetectionCapability::AapEarDetectionCapability(AapDevice& device) : AapCapability("earDetection", false, device)
     {
         watcherEventId = watcher.GetEvent().Subscribe([this](size_t id, AapEarDetectionArgs state){
             DeviceEarDetectionData newOption = AapEarDetectionHelper::ToDeviceEarDetectionData(state);
-            if (!isAvailable){
+            if (!hasReceivedState){
                 DeviceEarStatus previousStatus = option.Status;
+                hasReceivedState = true;
+                const bool wasAvailable = isAvailable;
                 isAvailable = true;
                 option = newOption;
                 Logger::Info("EarDetection updated: %s", option.ToString().c_str());
                 TriggerAudioOutputSwitch();
                 TriggerMediaControl(previousStatus);
                 TriggerVolumeControl(previousStatus);
-                _onChanged.FireEvent(*this);
+                if (!wasAvailable)
+                    _onChanged.FireEvent(*this);
             }
             else if (!option.AreStatesEqual(newOption)){
                 DeviceEarStatus previousStatus = option.Status;
@@ -156,11 +166,19 @@ namespace MagicPodsCore
             }
         });
 
+        clientStateChangedEventId = device.GetClientStateChangedEvent().Subscribe([this](size_t, ClientState state){
+            if (state == ClientState::Connected && !isAvailable) {
+                isAvailable = true;
+                _onChanged.FireEvent(*this);
+            }
+        });
     }
 
     AapEarDetectionCapability::~AapEarDetectionCapability()
     {
         watcher.GetEvent().Unsubscribe(watcherEventId);
+        if (clientStateChangedEventId != 0)
+            device.GetClientStateChangedEvent().Unsubscribe(clientStateChangedEventId);
     }
 
     void AapEarDetectionCapability::SetFromJson(const nlohmann::json &json)

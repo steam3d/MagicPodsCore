@@ -13,8 +13,10 @@ namespace MagicPodsCore
     {
     private:
         DeviceEarDetectionData option;
+        bool hasReceivedState{false};
         AapEarDetectionWatcher watcher{};
-        size_t watcherEventId;
+        size_t watcherEventId{0};
+        size_t clientStateChangedEventId{0};
         void TriggerMediaControl(DeviceEarStatus previousStatus);
         void TriggerAudioOutputSwitch();
         void TriggerVolumeControl(DeviceEarStatus previousStatus);
@@ -28,6 +30,7 @@ namespace MagicPodsCore
     protected:
         nlohmann::json CreateJsonBody() override;
         void OnReceivedData(const std::vector<unsigned char> &data) override;
+        void Reset() override;
 
     public:
         explicit AapEarDetectionCapability(AapDevice& device);
