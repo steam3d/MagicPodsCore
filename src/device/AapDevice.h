@@ -23,6 +23,11 @@ namespace MagicPodsCore
     private:
         std::shared_ptr<DBusBasedBleAdvertisingService> _bleService{};
         size_t _getOnAdReceivedEventId = 0;
+        size_t _onAudioSinkStateChangedId = 0;
+        size_t _onAudioCardChangedId = 0;
+        size_t _onConnectedChangedId = 0;
+        bool _sinkWasRunning = false;
+        std::string _lastActiveProfile{};
         Event<const std::vector<unsigned char>> _onResponseDataRecived{};
         Event<const BleAdertisingData> _onLeDataReceived{};        
         Event<const nlohmann::json> _onAnimationTriggered{};
@@ -33,6 +38,7 @@ namespace MagicPodsCore
         pa_cvolume _savedVolume{};
         pa_cvolume _reducedVolume{};
         void OnResponseDataReceived(const std::vector<unsigned char> &data) override;
+        void ClaimConnectionOwnership(const char* reason);
 
     public:
         explicit AapDevice(std::shared_ptr<DBusDeviceInfo> deviceInfo, std::shared_ptr<PulseAudioClient> audioClient, std::shared_ptr<SettingsService> settingsService, std::shared_ptr<MediaController> mediaController, std::shared_ptr<DBusBasedBleAdvertisingService> bleService);

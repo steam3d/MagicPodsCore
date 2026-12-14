@@ -51,6 +51,7 @@ add_executable(magicpodscore
     src/sdk/aap/setters/AapSetSleepDetection.cpp
     src/sdk/aap/setters/AapSetMicrophoneOn.cpp
     src/sdk/aap/setters/AapSetMicrophoneOff.cpp
+    src/sdk/aap/setters/AapSetOwnsConnection.cpp
     src/sdk/aap/setters/AapPrivateKeys.cpp
 
     src/sdk/aap/watchers/AapAncWatcher.cpp

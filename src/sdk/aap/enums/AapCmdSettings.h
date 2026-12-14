@@ -10,6 +10,7 @@ namespace MagicPodsCore
     enum class AapCmdSettings : unsigned char
     {
         //Events
+        OwnsConnection = 0x06,
         Anc = 0x0d,
         ConversationAwareness = 0x28,
         NoiseCancellationOneAirPod = 0x1b,

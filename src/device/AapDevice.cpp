@@ -37,13 +37,36 @@
 #include "sdk/aap/setters/AapInitExt.h"
 #include "sdk/aap/setters/AapEnableNotifications.h"
 #include "sdk/aap/setters/AapPrivateKeys.h"
+#include "sdk/aap/setters/AapSetOwnsConnection.h"
+#include "sdk/aap/enums/AapCmd.h"
+#include "sdk/aap/enums/AapCmdSettings.h"
 #include "capabilities/cmn/CmnBluetoothCodecCapability.h"
+#include "Logger.h"
+
+#include <algorithm>
 
 namespace MagicPodsCore
 {
     void AapDevice::OnResponseDataReceived(const std::vector<unsigned char> &data)
     {
+        if (data.size() >= 8 &&
+            data[4] == static_cast<unsigned char>(AapCmd::Settings) &&
+            data[6] == static_cast<unsigned char>(AapCmdSettings::OwnsConnection))
+        {
+            Logger::Info("%s: AAP OwnsConnection status: %u", GetName().c_str(), static_cast<unsigned>(data[7]));
+            if (data[7] == 0x00)
+                _sinkWasRunning = false;
+        }
         _onResponseDataRecived.FireEvent(data);
+    }
+
+    void AapDevice::ClaimConnectionOwnership(const char* reason)
+    {
+        if (!GetConnected() || !_client || !_client->IsStarted())
+            return;
+
+        Logger::Info("%s: Claiming AAP connection ownership (%s)", GetName().c_str(), reason);
+        SendData(AapSetOwnsConnection{true});
     }
 
     AapDevice::AapDevice(std::shared_ptr<DBusDeviceInfo> deviceInfo,
@@ -55,12 +78,57 @@ namespace MagicPodsCore
         _getOnAdReceivedEventId = _bleService->GetOnAdReceivedEvent().Subscribe([this](size_t id,  const MagicPodsCore::BleAdertisingData& adData){
             _onLeDataReceived.FireEvent(adData);
         });
+
+        if (auto audioClient = GetAudioClient()) {
+            const auto sinkPrefixes = audioClient->GetSinkPrefixesFromMac(GetAddress());
+            const std::string cardName = audioClient->GetNameFromMac(GetAddress());
+
+            _onAudioSinkStateChangedId = audioClient->GetAudioSinkStateChangedEvent().Subscribe([this, sinkPrefixes](size_t id, const SinkStateInfo& info) {
+                const bool matchesDevice = std::any_of(sinkPrefixes.begin(), sinkPrefixes.end(), [&info](const std::string& prefix) {
+                    return info.name.rfind(prefix, 0) == 0;
+                });
+                if (!matchesDevice)
+                    return;
+
+                if (info.running && !_sinkWasRunning) {
+                    ClaimConnectionOwnership("audio sink running");
+                }
+                _sinkWasRunning = info.running;
+            });
+
+            _onAudioCardChangedId = audioClient->GatAudioCardPropertyChangedEvent().Subscribe([this, cardName](size_t id, const CardInfo& info) {
+                if (info.name != cardName)
+                    return;
+
+                const bool becameActive = !info.activeProfile.empty() && info.activeProfile != "off" &&
+                                          (_lastActiveProfile.empty() || _lastActiveProfile == "off");
+                _lastActiveProfile = info.activeProfile;
+                if (becameActive) {
+                    ClaimConnectionOwnership("card profile activated");
+                }
+            });
+        }
+
+        _onConnectedChangedId = GetConnectedPropertyChangedEvent().Subscribe([this](size_t id, const bool connected) {
+            if (!connected) {
+                _sinkWasRunning = false;
+                _lastActiveProfile.clear();
+            }
+        });
     }
 
     AapDevice::~AapDevice()
     {
         if (_bleService && _getOnAdReceivedEventId != 0)
             _bleService->GetOnAdReceivedEvent().Unsubscribe(_getOnAdReceivedEventId);
+        if (auto audioClient = GetAudioClient()) {
+            if (_onAudioSinkStateChangedId != 0)
+                audioClient->GetAudioSinkStateChangedEvent().Unsubscribe(_onAudioSinkStateChangedId);
+            if (_onAudioCardChangedId != 0)
+                audioClient->GatAudioCardPropertyChangedEvent().Unsubscribe(_onAudioCardChangedId);
+        }
+        if (_onConnectedChangedId != 0)
+            GetConnectedPropertyChangedEvent().Unsubscribe(_onConnectedChangedId);
     }
 
     void AapDevice::SendData(const AapRequest &setter) //TODO: MAKE COMMON CLASS FOR SETTERS
