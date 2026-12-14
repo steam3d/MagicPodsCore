@@ -99,7 +99,7 @@ Connect to the WebSocket server at `127.0.0.1:2020` to send commands and receive
 
 ## Seamless Multi-Device Switching (AirPods)
 
-MagicPodsCore automatically claims AAP connection ownership (`OwnsConnection`) when Linux starts playing audio to your AirPods or activates their Bluetooth audio profile, allowing audio to switch seamlessly between Linux and another Apple device (such as an iPhone, iPad, or Mac).
+On supported H1/H2 Apple and Beats headphones, MagicPodsCore exposes the opt-in `ownConnection` capability (disabled by default). When enabled, MagicPodsCore claims AAP connection ownership (`OwnsConnection`) automatically when Linux starts playing audio to your headphones or activates their Bluetooth audio profile, allowing audio to switch seamlessly between Linux and another Apple device (such as an iPhone, iPad, or Mac).
 
 For AirPods to accept multi-device connection ownership from Linux, configure BlueZ to advertise Apple's Bluetooth Vendor ID (`004C`) in `/etc/bluetooth/main.conf`:
 

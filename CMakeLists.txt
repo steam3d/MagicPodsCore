@@ -129,6 +129,7 @@ add_executable(magicpodscore
     src/device/capabilities/aap/AapEarDetectionCapability.cpp
     src/device/capabilities/aap/AapEarDetectionStateCapability.cpp
     src/device/capabilities/aap/AapHighResolutionMicrophoneCapability.cpp
+    src/device/capabilities/aap/AapOwnsConnectionCapability.cpp
 
     src/device/capabilities/sgb/GalaxyBudsCapability.cpp
     src/device/capabilities/sgb/GalaxyBudsAncCapability.cpp
