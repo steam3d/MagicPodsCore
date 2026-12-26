@@ -516,10 +516,12 @@ namespace MagicPodsCore
         }
 
         Logger::Info("Resetting A2DP transport: %s off -> %s", cardName.c_str(), cardInfo->activeProfile.c_str());
-        device.PauseMedia();
+        // Media paused earlier, for example by ear detection, must stay paused.
+        const bool mediaPaused = device.PauseMedia();
         audioClient->SetCardProfile(cardName, "off");
         audioClient->SetCardProfile(cardName, cardInfo->activeProfile);
-        device.PlayMedia();
+        if (mediaPaused)
+            device.PlayMedia();
     }
 
     void AapHighResolutionMicrophoneCapability::UpdateCaptureState(

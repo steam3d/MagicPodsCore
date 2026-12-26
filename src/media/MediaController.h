@@ -25,7 +25,8 @@ namespace MagicPodsCore
         bool WasPaused(const std::string& playerName) const;
 
     public:
-        void Pause();
+        // Returns true if at least one player was playing.
+        bool Pause();
         void Play();
     };
 }
