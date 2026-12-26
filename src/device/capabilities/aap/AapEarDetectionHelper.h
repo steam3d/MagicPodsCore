@@ -12,6 +12,15 @@ namespace MagicPodsCore
     class AapEarDetectionHelper
     {
     public:
+        static bool AreBothInCase(const AapEarDetectionArgs &state)
+        {
+            auto isInCase = [](AapEarDetectionState ear)
+            {
+                return ear == AapEarDetectionState::InCase || ear == AapEarDetectionState::_InClosedCase;
+            };
+            return isInCase(state.EarOne) && isInCase(state.EarTwo);
+        }
+
         static DeviceEarDetectionData ToDeviceEarDetectionData(const AapEarDetectionArgs &state)
         {
             if (state.EarOne == AapEarDetectionState::_InClosedCase &&

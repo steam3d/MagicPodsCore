@@ -7,6 +7,7 @@
 
 #include "AapCapability.h"
 #include "audio/VirtualMicrophone.h"
+#include "sdk/aap/watchers/AapEarDetectionWatcher.h"
 #include "sdk/aap/watchers/AapMicrophoneWatcher.h"
 #include "settings/SettingsService.h"
 
@@ -47,6 +48,7 @@ namespace MagicPodsCore
         std::atomic<bool> _microphoneStreamActive{false};
         std::atomic<bool> _captureActive{false};
         std::atomic<bool> _outputBroken{false};
+        std::atomic<bool> _bothInCase{false};
         std::atomic<int64_t> _lastAudioPacketTime{0};
         std::atomic<int64_t> _lastLevelNotificationTime{0};
 
@@ -68,6 +70,8 @@ namespace MagicPodsCore
 
         AapMicrophoneWatcher _microphoneWatcher{};
         size_t _microphoneWatcherEventId{};
+        AapEarDetectionWatcher _earDetectionWatcher{};
+        size_t _earDetectionWatcherEventId{};
         size_t _clientStateChangedEventId{};
         size_t _settingsUpdateEventId{};
 
