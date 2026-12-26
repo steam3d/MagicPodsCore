@@ -112,9 +112,9 @@ namespace MagicPodsCore {
             return _settingsService;
         }
 
-        void PauseMedia()
+        bool PauseMedia()
         {
-            _mediaController->Pause();
+            return _mediaController->Pause();
         }
 
         void PlayMedia()

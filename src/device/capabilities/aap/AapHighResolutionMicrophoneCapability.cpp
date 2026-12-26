@@ -5,6 +5,7 @@
 
 #include "AapHighResolutionMicrophoneCapability.h"
 
+#include "AapEarDetectionHelper.h"
 #include "Logger.h"
 #include "audio/AacEldDecoder.h"
 #include "sdk/aap/enums/AapModelIds.h"
@@ -117,6 +118,12 @@ namespace MagicPodsCore
                 _audioQueueCondition.notify_one();
             });
 
+        _earDetectionWatcherEventId = _earDetectionWatcher.GetEvent().Subscribe(
+            [this](size_t, const AapEarDetectionArgs& state)
+            {
+                _bothInCase = AapEarDetectionHelper::AreBothInCase(state);
+            });
+
         _clientStateChangedEventId = device.GetClientStateChangedEvent().Subscribe(
             [this](size_t, ClientState state)
             {
@@ -140,6 +147,7 @@ namespace MagicPodsCore
     {
         _settingsService->GetOnSettingUpdateEvent().Unsubscribe(_settingsUpdateEventId);
         StopMonitor();
+        _earDetectionWatcher.GetEvent().Unsubscribe(_earDetectionWatcherEventId);
         _microphoneWatcher.GetEvent().Unsubscribe(_microphoneWatcherEventId);
     }
 
@@ -179,6 +187,7 @@ namespace MagicPodsCore
 
     void AapHighResolutionMicrophoneCapability::OnReceivedData(const std::vector<unsigned char>& data)
     {
+        _earDetectionWatcher.ProcessResponse(data);
         _microphoneWatcher.ProcessResponse(data);
     }
 
@@ -186,6 +195,7 @@ namespace MagicPodsCore
     {
         StopMonitor();
         UpdateCaptureState(false);
+        _bothInCase = false;
         Capability::Reset();
     }
 
@@ -280,7 +290,9 @@ namespace MagicPodsCore
                 }
             }
 
-            const bool shouldStream = enabled && connected &&
+            // AirPods send no microphone audio from the case, so the stream would only stall and restart.
+            const bool canStream = enabled && connected && !_bothInCase.load();
+            const bool shouldStream = canStream &&
                 (keepMicrophoneActive || _captureActive.load());
             if (shouldStream && !_microphoneStreamActive.load())
             {
@@ -304,7 +316,7 @@ namespace MagicPodsCore
 
                 if (shouldCapture)
                     StartCapture(application);
-                const bool shouldRestartStream = enabled && connected &&
+                const bool shouldRestartStream = canStream &&
                     (keepMicrophoneActive || _captureActive.load());
                 if (shouldRestartStream)
                 {
@@ -516,10 +528,12 @@ namespace MagicPodsCore
         }
 
         Logger::Info("Resetting A2DP transport: %s off -> %s", cardName.c_str(), cardInfo->activeProfile.c_str());
-        device.PauseMedia();
+        // Media paused earlier, for example by ear detection, must stay paused.
+        const bool mediaPaused = device.PauseMedia();
         audioClient->SetCardProfile(cardName, "off");
         audioClient->SetCardProfile(cardName, cardInfo->activeProfile);
-        device.PlayMedia();
+        if (mediaPaused)
+            device.PlayMedia();
     }
 
     void AapHighResolutionMicrophoneCapability::UpdateCaptureState(

@@ -63,14 +63,15 @@ namespace MagicPodsCore
         return std::find(_pausedPlayers.begin(), _pausedPlayers.end(), playerName) != _pausedPlayers.end();
     }
 
-    void MediaController::Pause()
+    bool MediaController::Pause()
     {
         // Only one thread may use the D-Bus connection and the player list at a time.
         std::lock_guard lock{_mutex};
 
         if (!Connect())
-            return;
+            return false;
 
+        bool paused = false;
         try
         {
             for (const auto& playerName : GetPlayerNames())
@@ -85,6 +86,7 @@ namespace MagicPodsCore
                         continue;
 
                     playerProxy->callMethod("Pause").onInterface(MPRIS_PLAYER_INTERFACE);
+                    paused = true;
 
                     // Play() must resume only players paused by this controller.
                     if (!WasPaused(playerName))
@@ -102,6 +104,7 @@ namespace MagicPodsCore
         {
             Logger::Error("Failed to get media players: %s", error.getMessage().c_str());
         }
+        return paused;
     }
 
     void MediaController::Play()
