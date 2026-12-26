@@ -27,6 +27,7 @@
 #include "capabilities/aap/AapEarDetectionCapability.h"
 #include "capabilities/aap/AapEarDetectionStateCapability.h"
 #include "capabilities/aap/AapHighResolutionMicrophoneCapability.h"
+#include "capabilities/aap/AapHeadTrackingCapability.h"
 #include "capabilities/aap/AapCustomEqCapability.h"
 #include "capabilities/aap/AapFwInfoCapability.h"
 #include "capabilities/aap/AapHearingProtectionCapability.h"
@@ -194,6 +195,9 @@ namespace MagicPodsCore
 
         if (AapHighResolutionMicrophoneCapability::IsSupported(deviceInfo->GetProductId()))
             device->capabilities.push_back(std::make_unique<AapHighResolutionMicrophoneCapability>(*device));
+
+        if (AapHeadTrackingCapability::IsSupported(deviceInfo->GetProductId()))
+            device->capabilities.push_back(std::make_unique<AapHeadTrackingCapability>(*device));
         
         if (AapAncOffModeCapability::IsSupported(deviceInfo->GetProductId()))
             device->capabilities.push_back(std::make_unique<AapAncOffModeCapability>(*device));

@@ -6,6 +6,7 @@
 
 #include "Logger.h"
 #include "StringUtils.h"
+#include "device/capabilities/aap/AapHeadTrackingCapability.h"
 #include "sdk/aap/watchers/AapMicrophoneWatcher.h"
 
 #include <thread>
@@ -85,7 +86,9 @@ namespace MagicPodsCore {
                     // decoding audio and would expose captured microphone data.
                     const bool isAapAudio = AapMicrophoneWatcher::IsAudioPacket(
                         std::span<const unsigned char>{buffer, static_cast<size_t>(receivedBytesLength)});
-                    if (!isAapAudio)
+                    const bool isAapSensor = AapHeadTrackingCapability::IsSensorPacket(
+                        buffer, static_cast<size_t>(receivedBytesLength));
+                    if (!isAapAudio && !isAapSensor)
                         Logger::Trace("r:%s", StringUtils::BytesToHexString(buffer, receivedBytesLength).c_str());
                     vectorBuffer.assign(buffer, buffer + receivedBytesLength);
 
@@ -169,6 +172,16 @@ namespace MagicPodsCore {
         if (_socket < 0) {
             Logger::Error("%s Failed to create L2CAP socket: %s", _address.c_str(), strerror(errno));
             return false;
+        }
+
+        /* Raise L2CAP receive MTU so AirPods devmotion6 descriptors (>833B) are not truncated. */
+        struct l2cap_options l2opts{};
+        socklen_t l2optsLen = sizeof(l2opts);
+        if (getsockopt(_socket, SOL_L2CAP, L2CAP_OPTIONS, &l2opts, &l2optsLen) == 0) {
+            l2opts.imtu = 4096;
+            if (setsockopt(_socket, SOL_L2CAP, L2CAP_OPTIONS, &l2opts, sizeof(l2opts)) != 0) {
+                Logger::Warn("%s Failed to raise L2CAP imtu: %s", _address.c_str(), strerror(errno));
+            }
         }
 
         /* set the outgoing connection parameters, server's address and port number */
