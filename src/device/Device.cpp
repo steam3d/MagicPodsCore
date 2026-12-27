@@ -195,6 +195,8 @@ namespace MagicPodsCore {
         // Stop() waits for the reading thread, so nothing calls into the capabilities while they are destroyed.
         if (_client) {
             _client->Stop();
+            // As after a normal disconnect, so the capabilities do not try to talk to the stopped client.
+            _clientState = ClientState::Disconnected;
             _client->GetOnReceivedDataEvent().Unsubscribe(clientReceivedDataEventId);
             _client->GetOnConnectionLostEvent().Unsubscribe(clientConnectionLostEventId);
         }

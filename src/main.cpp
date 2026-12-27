@@ -288,6 +288,10 @@ void HandleRequest(auto *ws, std::string_view message, uWS::OpCode opCode, uWS::
 
 void SubscribeAndHandleBroadcastEvents(uWS::App& app, DevicesInfoFetcher& devicesInfoFetcher, SettingsService& settingsService) {
     auto onCapabilityChangedListener = [&app, &devicesInfoFetcher](std::shared_ptr<Device> device, const Capability& newValues) {
+        // The reading thread can still report a change while the device is being destroyed.
+        if (!device)
+            return;
+
         if (auto activeDevice = devicesInfoFetcher.GetActiveDevice(); activeDevice && activeDevice->GetAddress() == device->GetAddress()) {
             Logger::Info("onCapabilityChanged Broadcast was triggered");
             app.getLoop()->defer([&app, &devicesInfoFetcher](){
