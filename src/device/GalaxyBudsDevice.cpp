@@ -26,6 +26,11 @@ namespace MagicPodsCore
           _customProductId(model),
           _packet(static_cast<GalaxyBudsModelIds>(model)) {}
 
+    GalaxyBudsDevice::~GalaxyBudsDevice()
+    {
+        Shutdown();
+    }
+
     void GalaxyBudsDevice::SendData(const GalaxyBudsSetAnc &setter) // TODO MAKE COMMON CLASS FOR SETTERS
     {
         _client->SendData(_packet.Encode(setter.Id, setter.Payload));

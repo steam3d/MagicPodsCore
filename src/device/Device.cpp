@@ -183,19 +183,29 @@ namespace MagicPodsCore {
             RestartClientAfterConnectionLost();
     }
 
-    Device::~Device()
+    void Device::Shutdown()
     {
+        if (_isShutdown)
+            return;
+        _isShutdown = true;
+
         _deviceInfo->GetConnectionStatus().GetEvent().Unsubscribe(_deviceConnectedStatusChangedEvent);
         _deviceInfo->GetHandsFreeBatteryStatus().GetEvent().Unsubscribe(_deviceHandsFreeBatteryStatusChangedEvent);
 
-        UnsubscribeCapabilitiesChanges();
-        capabilities.clear();
-
+        // Stop() waits for the reading thread, so nothing calls into the capabilities while they are destroyed.
         if (_client) {
             _client->Stop();
             _client->GetOnReceivedDataEvent().Unsubscribe(clientReceivedDataEventId);
             _client->GetOnConnectionLostEvent().Unsubscribe(clientConnectionLostEventId);
         }
+
+        UnsubscribeCapabilitiesChanges();
+        capabilities.clear();
+    }
+
+    Device::~Device()
+    {
+        Shutdown();
         Logger::Debug("Device::~Device");
 
         //TODO: Unsubscribe all listeners from all events in device. See the event.h
