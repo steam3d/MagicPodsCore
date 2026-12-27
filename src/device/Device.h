@@ -48,6 +48,7 @@ namespace MagicPodsCore {
         std::atomic<bool> _clientRestartPending{false};
         size_t _deviceConnectedStatusChangedEvent{};
         size_t _deviceHandsFreeBatteryStatusChangedEvent{};
+        bool _isShutdown{false};
         virtual void OnResponseDataReceived(const std::vector<unsigned char> &data) = 0;
         void SubscribeCapabilitiesChanges();
         void UnsubscribeCapabilitiesChanges();
@@ -64,6 +65,9 @@ namespace MagicPodsCore {
         std::vector<std::unique_ptr<Capability>> capabilities{};
         std::vector<size_t> capabilityEventIds{};
         void Init();
+        // Stops the client and destroys the capabilities. Both use members and virtual functions of the derived device, so every derived destructor
+        // must call this before its own members are gone, ~Device is too late.
+        void Shutdown();
         // Lets a device stop the start data early once it served its purpose.
         virtual bool ShouldStopSendingStartData() const { return false; }
 

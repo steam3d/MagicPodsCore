@@ -185,6 +185,7 @@ namespace MagicPodsCore
     PixelBudsDevice::~PixelBudsDevice()
     {
         GetClientStateChangedEvent().Unsubscribe(_clientStateChangedId);
+        Shutdown();
     }
 
     std::shared_ptr<PixelBudsDevice> PixelBudsDevice::Create(std::shared_ptr<DBusDeviceInfo> deviceInfo, std::shared_ptr<PulseAudioClient> audioClient, std::shared_ptr<SettingsService> settingsService, std::shared_ptr<MediaController> mediaController, unsigned short model)

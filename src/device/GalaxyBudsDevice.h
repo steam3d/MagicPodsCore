@@ -22,6 +22,7 @@ namespace MagicPodsCore
         void OnResponseDataReceived(const std::vector<unsigned char> &data) override;
     public:
         explicit GalaxyBudsDevice(std::shared_ptr<DBusDeviceInfo> deviceInfo, std::shared_ptr<PulseAudioClient> audioClient, std::shared_ptr<SettingsService> settingsService, std::shared_ptr<MediaController> mediaController, unsigned short model);
+        ~GalaxyBudsDevice() override;
 
         unsigned short GetProductId() const override
         {
